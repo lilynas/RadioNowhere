@@ -165,6 +165,9 @@ export interface MusicBlock {
   id: string;
   action: 'play';
   search: string;             // 搜索关键词
+  trackId?: string;           // 已验证的曲目 ID（来自 search_music）
+  source?: string;            // 音乐源（netease / kuwo / joox）
+  artist?: string;            // 歌手名（用于去重与精准匹配）
   duration?: number;          // 播放时长（秒），不填则播完整首
   fadeIn?: number;            // 淡入时间（毫秒）
   intro?: ScriptLine;         // 音乐介绍词（播放前念）

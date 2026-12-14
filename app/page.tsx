@@ -1,14 +1,33 @@
 "use client";
 
-import { useState } from "react";
-import { Settings } from "lucide-react";
+import { useState, useSyncExternalStore } from "react";
+import { Settings, Radio, Disc3 } from "lucide-react";
 import RadioPlayer from "@widgets/radio-player";
 import SettingsPanel from "@widgets/settings-panel";
 import ApiCallBubbles from "@features/agents/ui/api-bubbles";
 import AgentMonitor from "@widgets/agent-monitor";
+import StationWheel from "@widgets/radio-player/ui/StationWheel";
+import { directorAgent } from "@features/agents/lib/director-agent";
+import { getActiveStations, getCurrentShift, getStation } from "@features/stations/lib/station-registry";
+import { getActiveStationId, onStationChange } from "@features/stations/lib/station-store";
+import { StationId } from "@features/stations/lib/station-types";
 
 export default function Home() {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [wheelOpen, setWheelOpen] = useState(false);
+  const stationId = useSyncExternalStore<StationId>(
+    (cb) => onStationChange(() => cb()),
+    getActiveStationId,
+    () => "nowhere"
+  );
+  const stations = getActiveStations();
+  const activeStation = getStation(stationId);
+  const activeShift = getCurrentShift(activeStation);
+
+  const handleSelectStation = (nextId: StationId) => {
+    if (nextId === stationId) return;
+    directorAgent.switchStation(nextId);
+  };
 
   return (
     <main className="flex min-h-dvh flex-col items-center bg-[#020202] p-4 relative selection:bg-pink-500/30 overflow-y-auto">
@@ -31,6 +50,14 @@ export default function Home() {
       {/* Settings Panel */}
       <SettingsPanel isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
 
+      {/* GTA Radio Wheel */}
+      <StationWheel
+        activeStationId={stationId}
+        isOpen={wheelOpen}
+        onClose={() => setWheelOpen(false)}
+        onSelectStation={handleSelectStation}
+      />
+
       {/* Background Ambience - Static */}
       <div className="fixed inset-0 pointer-events-none z-0">
         <div className="absolute top-[-10%] left-[-10%] w-[50vw] h-[50vw] bg-violet-900/10 rounded-full blur-[100px] mix-blend-screen" />
@@ -38,14 +65,49 @@ export default function Home() {
       </div>
 
       {/* Content */}
-      <div className="z-10 w-full max-w-2xl space-y-6 md:space-y-10 flex flex-col items-center py-12 my-auto">
+      <div className="z-10 w-full max-w-2xl space-y-6 md:space-y-8 flex flex-col items-center py-12 my-auto">
         <div className="text-center space-y-1 md:space-y-2">
-          <h1 className="text-3xl sm:text-4xl md:text-5xl font-black text-white tracking-[0.15em] md:tracking-[0.2em] glitch-text hover:scale-105 transition-transform duration-500 cursor-default">
-            NOWHERE
+          <p className="text-[11px] font-mono tracking-[0.25em] uppercase" style={{ color: activeStation.accentColor }}>
+            {activeStation.frequency} · {activeShift.label}
+            {activeShift.residentPool[0] ? ` · DJ ${activeShift.residentPool[0].roleName}` : ""}
+          </p>
+          <h1 className="text-3xl sm:text-4xl md:text-5xl font-black text-white tracking-[0.12em] md:tracking-[0.18em] glitch-text hover:scale-105 transition-transform duration-500 cursor-default">
+            {activeStation.name}
           </h1>
           <p className="text-neutral-500 font-mono text-[10px] sm:text-xs md:text-sm tracking-widest opacity-80">
-            THE FREQUENCY OF THE LOST
+            {activeStation.tagline}
           </p>
+        </div>
+
+        {/* GTA Tuner Strip + Wheel Trigger */}
+        <div className="flex flex-wrap items-center justify-center gap-1.5 max-w-xl">
+          {stations.map((st, idx) => {
+            const active = st.id === stationId;
+            return (
+              <button
+                key={st.id}
+                onClick={() => handleSelectStation(st.id)}
+                title={`${st.frequency} ${st.name} (快捷键 ${idx + 1})`}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all border ${
+                  active
+                    ? "bg-white text-black border-white shadow-sm"
+                    : "bg-neutral-900/80 text-neutral-400 border-white/10 hover:text-white hover:bg-neutral-800"
+                }`}
+              >
+                <Radio size={11} style={{ color: active ? st.accentColor : st.accentColor }} />
+                <span className="font-mono text-[10px] opacity-80">{st.frequency}</span>
+                <span>{st.name.split(" ")[0]}</span>
+              </button>
+            );
+          })}
+          <button
+            onClick={() => setWheelOpen(true)}
+            title="打开 GTA 电台轮盘 (Q/E 或 1-6 切台)"
+            className="flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-medium bg-neutral-800/90 hover:bg-neutral-700 text-neutral-200 border border-white/15 transition-colors"
+          >
+            <Disc3 size={13} />
+            <span>轮盘</span>
+          </button>
         </div>
 
         <RadioPlayer />

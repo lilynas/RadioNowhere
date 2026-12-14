@@ -1,0 +1,74 @@
+{
+  "stationId": "jazz",
+  "seedBuckets": {
+    "Cool Jazz": [
+      "Miles Davis",
+      "Chet Baker",
+      "Bill Evans",
+      "Dave Brubeck",
+      "Paul Desmond",
+      "Stan Getz",
+      "Gerry Mulligan"
+    ],
+    "Hard Bop": [
+      "Art Blakey",
+      "Horace Silver",
+      "Cannonball Adderley",
+      "Hank Mobley",
+      "Lee Morgan",
+      "Sonny Rollins",
+      "Clifford Brown"
+    ],
+    "Bebop": [
+      "Charlie Parker",
+      "Dizzy Gillespie",
+      "Thelonious Monk",
+      "Bud Powell",
+      "Dexter Gordon",
+      "Max Roach"
+    ],
+    "Bossa Nova": [
+      "Antonio Carlos Jobim",
+      "Joao Gilberto",
+      "Astrud Gilberto",
+      "Sergio Mendes",
+      "Lisa Ono",
+      "Baden Powell",
+      "Elis Regina"
+    ],
+    "Vocal Jazz": [
+      "Ella Fitzgerald",
+      "Billie Holiday",
+      "Sarah Vaughan",
+      "Nina Simone",
+      "Nat King Cole",
+      "Frank Sinatra",
+      "Diana Krall"
+    ],
+    "Soul & Spiritual Jazz": [
+      "John Coltrane",
+      "Grant Green",
+      "Jimmy Smith",
+      "Wes Montgomery",
+      "Ahmad Jamal",
+      "Pharoah Sanders"
+    ],
+    "Jazz Fusion": [
+      "Herbie Hancock",
+      "Chick Corea",
+      "Weather Report",
+      "Pat Metheny",
+      "George Benson",
+      "Marcus Miller"
+    ],
+    "Japanese & Contemporary Jazz": [
+      "Ryo Fukui",
+      "Hiromi Uehara",
+      "Nujabes",
+      "Robert Glasper",
+      "Kamasi Washington",
+      "Norah Jones",
+      "Laufey"
+    ]
+  }
+}

@@ -45,12 +45,13 @@ const COMPRESS_THRESHOLD = STATE.COMPRESS_THRESHOLD;
 
 // ================== Global State Class ==================
 
-class GlobalState {
+export class GlobalState {
     private trackHistory: TrackHistoryEntry[] = [];
     private topicHistory: TopicEntry[] = [];
     private compressedSummary: string | null = null;
     private currentMood: MoodType = 'calm';
     private songsWithLyrics: SongWithLyrics[] = [];  // 带歌词的歌曲缓存
+    private isCompressing: boolean = false;          // 压缩防重入锁
 
     // ================== 记录 ==================
 
@@ -221,12 +222,15 @@ class GlobalState {
     }
 
     /**
-     * 压缩历史记录
+     * 压缩历史记录（带防重入锁，避免并发触发多次 AI 压缩）
      */
     private async compressHistory(): Promise<void> {
+        if (this.isCompressing) return;
+
         const totalEntries = this.trackHistory.length + this.topicHistory.length;
         if (totalEntries < COMPRESS_THRESHOLD) return;
 
+        this.isCompressing = true;
         try {
             // 准备压缩内容
             const oldTracks = this.trackHistory.slice(0, -5);
@@ -255,6 +259,8 @@ class GlobalState {
             }
         } catch (error) {
             console.error('Failed to compress history:', error);
+        } finally {
+            this.isCompressing = false;
         }
     }
 
@@ -284,8 +290,10 @@ ${content}
     reset(): void {
         this.trackHistory = [];
         this.topicHistory = [];
+        this.songsWithLyrics = [];
         this.compressedSummary = null;
         this.currentMood = 'calm';
+        this.isCompressing = false;
     }
 }
 

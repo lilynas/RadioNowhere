@@ -121,7 +121,7 @@ export const MUSIC_SERVICE = {
 // ================== 新闻服务配置 ==================
 
 export const NEWS_SERVICE = {
-    API_KEY: 'xQoCR8nqbnaUO8vFOKVSGuijbI',
+    API_KEY: process.env.NEXT_PUBLIC_NEWS_API_KEY || '',
     API_URL: 'https://api.shwgij.com/api/news/fastnews/news_rest',
     DEFAULT_COUNT: 10,                // 默认新闻条数
     MAX_COUNT: 15,                    // 最大新闻条数

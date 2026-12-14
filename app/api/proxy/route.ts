@@ -27,6 +27,18 @@ export async function POST(request: NextRequest) {
         }
 
         const response = await fetch(url, fetchOptions);
+        const contentType = response.headers.get('content-type') || '';
+
+        // 透传二进制音频响应（支持 OpenAI TTS / read-aloud 等音频流）
+        if (contentType.startsWith('audio/') || contentType.includes('application/octet-stream')) {
+            const buffer = await response.arrayBuffer();
+            return new NextResponse(buffer, {
+                status: response.status,
+                headers: {
+                    'Content-Type': contentType,
+                },
+            });
+        }
 
         // 尝试解析 JSON，失败则返回原始文本
         const text = await response.text();

@@ -3,9 +3,10 @@
  * 根据当前 TTS 渠道动态返回可用音色列表
  */
 
-import { getSettings } from '@shared/services/storage-service/settings';
+import { getSettings, TTSProvider } from '@shared/services/storage-service/settings';
 import { TTS_VOICES, TTSVoice } from '@features/voice-profiles/lib/voice-manager';
 import { MICROSOFT_TTS_VOICES, MicrosoftTTSVoice } from '@features/voice-profiles/lib/microsoft-voices';
+import { OPENAI_TTS_VOICES } from './openai-tts';
 
 // ================== Unified Voice Interface ==================
 
@@ -81,6 +82,29 @@ const VERIFIED_EDGE_VOICES = new Set([
 export function getAvailableVoices(): UnifiedVoice[] {
     const settings = getSettings();
 
+    if (settings.ttsProvider === 'fish') {
+        const refId = settings.fishTtsReferenceId?.trim() || 'default';
+        return [
+            {
+                id: refId,
+                name: 'Fish Audio Voice',
+                gender: 'neutral' as const,
+                language: 'multi' as const,
+                style: `Fish Audio (${settings.fishTtsModel || 's2-pro'})`,
+            }
+        ];
+    }
+
+    if (settings.ttsProvider === 'openai') {
+        return OPENAI_TTS_VOICES.map(v => ({
+            id: v.id,
+            name: v.name,
+            gender: v.gender,
+            language: 'multi' as const,
+            style: v.style,
+        }));
+    }
+
     if (settings.ttsProvider === 'microsoft') {
         // 只返回 Edge TTS 已验证支持的音色
         return MICROSOFT_TTS_VOICES
@@ -112,7 +136,13 @@ export function getVoicesByLanguage(lang: 'zh' | 'en' | 'ja' | 'multi'): Unified
 export function getVoiceListForPrompt(): string {
     const settings = getSettings();
     const voices = getAvailableVoices();
-    const provider = settings.ttsProvider === 'microsoft' ? '微软 Azure Neural TTS' : 'Google Gemini TTS';
+    const provider = settings.ttsProvider === 'microsoft'
+        ? '微软 read-aloud TTS'
+        : settings.ttsProvider === 'openai'
+            ? 'OpenAI TTS'
+            : settings.ttsProvider === 'fish'
+                ? 'Fish Audio TTS'
+                : 'Google Gemini TTS';
 
     // 按语言分组
     const zhVoices = voices.filter(v => v.language === 'zh');
@@ -186,6 +216,6 @@ export function getMicrosoftFullVoiceName(voiceId: string): string {
 /**
  * 获取当前 TTS 渠道名称
  */
-export function getCurrentTTSProvider(): 'gemini' | 'microsoft' {
+export function getCurrentTTSProvider(): TTSProvider {
     return getSettings().ttsProvider;
 }

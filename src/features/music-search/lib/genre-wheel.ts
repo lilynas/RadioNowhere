@@ -1,3 +1,5 @@
+import { StationMusicProfile } from '@features/stations/lib/station-types';
+
 interface GenreDimension {
     name: string;
     options: string[];
@@ -93,8 +95,17 @@ function pickRandom<T>(items: T[]): T {
     return items[Math.floor(Math.random() * items.length)];
 }
 
-function buildGenreCombo(): string {
-    return GENRE_DIMENSIONS
+function buildGenreCombo(profile?: StationMusicProfile): string {
+    const dims: GenreDimension[] = profile
+        ? [
+            { name: '子流派', options: profile.genres.length ? profile.genres : GENRE_DIMENSIONS[0].options },
+            { name: '年代', options: profile.eras.length ? profile.eras : GENRE_DIMENSIONS[1].options },
+            { name: '地域', options: profile.regions.length ? profile.regions : GENRE_DIMENSIONS[2].options },
+            { name: '氛围', options: profile.moods.length ? profile.moods : GENRE_DIMENSIONS[3].options },
+        ]
+        : GENRE_DIMENSIONS;
+
+    return dims
         .map(dimension => `${dimension.name}:${pickRandom(dimension.options)}`)
         .join('｜');
 }
@@ -105,7 +116,10 @@ function getRecentGenreSet(): Set<string> {
     return new Set(usedGenres.map(entry => entry.value.toLowerCase()));
 }
 
-export function getGenreSuggestions(count: number = DEFAULT_SUGGESTION_COUNT): string[] {
+export function getGenreSuggestions(
+    count: number = DEFAULT_SUGGESTION_COUNT,
+    profile?: StationMusicProfile
+): string[] {
     const safeCount = Math.max(1, Math.min(count, 6));
     const recent = getRecentGenreSet();
     const suggestions: string[] = [];
@@ -115,7 +129,7 @@ export function getGenreSuggestions(count: number = DEFAULT_SUGGESTION_COUNT): s
 
     while (suggestions.length < safeCount && attempts < maxAttempts) {
         attempts += 1;
-        const candidate = buildGenreCombo();
+        const candidate = buildGenreCombo(profile);
         const key = candidate.toLowerCase();
 
         if (recent.has(key) || suggestions.some(item => item.toLowerCase() === key)) {
@@ -126,7 +140,7 @@ export function getGenreSuggestions(count: number = DEFAULT_SUGGESTION_COUNT): s
     }
 
     while (suggestions.length < safeCount) {
-        suggestions.push(buildGenreCombo());
+        suggestions.push(buildGenreCombo(profile));
     }
 
     return suggestions;
@@ -157,10 +171,10 @@ export function getGenrePromptSection(suggestions: string[] = getGenreSuggestion
     if (!suggestions.length) return '';
 
     return [
-        '## 🎼 曲风轮盘建议（仅音乐节目强制参考）',
+        '## 🎼 曲风轮盘建议（本期选曲方向）',
         ...suggestions.map((item, index) => `${index + 1}. ${item}`),
         '',
-        '请优先从以上方向中选择至少 1 个作为本期音乐专题主线，并在选歌理由中体现该维度。'
+        '请优先从以上方向中选择至少 1 个作为本期音乐主线，并在选歌理由中体现该维度。'
     ].join('\n');
 }
 

@@ -4,12 +4,14 @@ import React from 'react';
 import { motion } from 'framer-motion';
 import {
     Play, Pause, MessageCircle,
-    Volume2, VolumeX, Layers, Loader2, RotateCcw,
+    Volume2, VolumeX, Layers, RotateCcw, Heart, SkipForward,
 } from 'lucide-react';
+import { directorAgent } from '@features/agents/lib/director-agent';
+import { getActiveStationId } from '@features/stations/lib/station-store';
+import { recordStationFeedback } from '@features/stations/lib/station-feedback';
 
 import { useRadioPlayer } from './hooks/useRadioPlayer';
 import {
-    AgentConsole,
     SubtitleDisplay,
     PlayerActionBtn,
     TimelinePanel,
@@ -21,10 +23,7 @@ export default function RadioPlayer() {
         // State
         isPlaying,
         isConnected,
-        isInitializing,
         isMuted,
-        agentStatuses,
-        agentLogs,
         currentScript,
         timeline,
         currentBlockId,
@@ -48,6 +47,32 @@ export default function RadioPlayer() {
 
     // Use a flexible container instead of flexible aspect ratio
     const [isSubtitleExpanded, setIsSubtitleExpanded] = React.useState(false);
+    const [likedTrackKey, setLikedTrackKey] = React.useState<string | null>(null);
+
+    const currentArtist = currentScript?.musicMeta?.artist;
+    const currentTrackKey = currentScript?.musicMeta
+        ? `${currentScript.musicMeta.trackName}-${currentScript.musicMeta.artist}`
+        : null;
+    const isLiked = Boolean(currentTrackKey && likedTrackKey === currentTrackKey);
+
+    const handleLikeCurrent = () => {
+        if (!currentTrackKey) return;
+        recordStationFeedback(getActiveStationId(), {
+            artist: currentArtist,
+            delta: 1,
+        });
+        setLikedTrackKey(currentTrackKey);
+    };
+
+    const handleSkipCurrent = () => {
+        if (currentArtist) {
+            recordStationFeedback(getActiveStationId(), {
+                artist: currentArtist,
+                delta: -1,
+            });
+        }
+        directorAgent.skipToNext();
+    };
 
     return (
         <div className="relative w-full max-w-[400px] mx-auto flex flex-col my-4 md:my-0 min-h-[400px] h-auto transition-all duration-500">
@@ -103,8 +128,23 @@ export default function RadioPlayer() {
                     {/* Main Controls */}
                     <div className="flex flex-col gap-5">
 
-                        {/* Play/Pause Button (Compact) */}
-                        <div className="flex justify-center">
+                        {/* Play/Pause + Like/Skip Row */}
+                        <div className="flex items-center justify-center gap-6">
+                            {isConnected && (
+                                <button
+                                    onClick={handleLikeCurrent}
+                                    disabled={!currentTrackKey}
+                                    title="喜欢当前曲目（提高同类推荐权重）"
+                                    className={`p-2.5 rounded-full transition-all disabled:opacity-30 ${
+                                        isLiked
+                                            ? 'bg-rose-500/20 text-rose-400 scale-110'
+                                            : 'bg-white/5 text-neutral-400 hover:text-rose-400 hover:bg-white/10'
+                                    }`}
+                                >
+                                    <Heart size={18} className={isLiked ? 'fill-current' : ''} />
+                                </button>
+                            )}
+
                             <motion.button
                                 whileTap={{ scale: 0.95 }}
                                 whileHover={{ scale: 1.05 }}
@@ -118,6 +158,16 @@ export default function RadioPlayer() {
                                     <Play size={28} className="fill-current ml-1 relative z-10" />
                                 )}
                             </motion.button>
+
+                            {isConnected && (
+                                <button
+                                    onClick={handleSkipCurrent}
+                                    title="下一段 / 切歌（降低当前风格权重）"
+                                    className="p-2.5 rounded-full bg-white/5 text-neutral-400 hover:text-white hover:bg-white/10 transition-all"
+                                >
+                                    <SkipForward size={18} />
+                                </button>
+                            )}
                         </div>
 
                         {/* Secondary Actions Row */}

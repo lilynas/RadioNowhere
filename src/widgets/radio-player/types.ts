@@ -1,4 +1,4 @@
-import { TimelineBlock, PlayerState } from '@shared/types/radio-core';
+import { TimelineBlock } from '@shared/types/radio-core';
 import { AgentStatus, ScriptEvent, LogEvent } from '@shared/services/monitor-service';
 
 // Extended TimelineBlock with history marker

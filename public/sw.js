@@ -1,11 +1,11 @@
-self.addEventListener('install', (event) => {
-    console.log('Service Worker installing.');
+self.addEventListener('install', () => {
+    // Service Worker installing
 });
 
-self.addEventListener('activate', (event) => {
-    console.log('Service Worker activating.');
+self.addEventListener('activate', () => {
+    // Service Worker activating
 });
 
-self.addEventListener('fetch', (event) => {
+self.addEventListener('fetch', () => {
     // Simple pass-through for now
 });

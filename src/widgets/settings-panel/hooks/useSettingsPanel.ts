@@ -2,11 +2,11 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { getSettings, saveSettings, IApiSettings, ApiType, DEFAULT_SETTINGS } from '@shared/services/storage-service/settings';
-import { testConnection, fetchModels } from '@shared/services/ai-service';
+import { testConnection, fetchModels, apiFetch } from '@shared/services/ai-service';
+import { buildReadAloudUrl } from '@features/tts/lib/microsoft-tts';
+import { buildOpenAiSpeechUrl, resolveOpenAiVoice } from '@features/tts/lib/openai-tts';
+import { buildFishTtsUrl, resolveFishReferenceId } from '@features/tts/lib/fish-tts';
 import { SettingsPanelState, SettingsPanelActions, TestStatus } from '../types';
-
-// Constants
-const MS_TTS_DEFAULT_TOKEN = 'tetr5354';
 
 export function useSettingsPanel(isOpen: boolean): SettingsPanelState & SettingsPanelActions {
     const [settings, setSettings] = useState<IApiSettings>(DEFAULT_SETTINGS);
@@ -109,28 +109,111 @@ export function useSettingsPanel(isOpen: boolean): SettingsPanelState & Settings
 
         try {
             if (settings.ttsProvider === 'microsoft') {
-                const endpoint = (settings.msTtsEndpoint || 'https://tts.cjack.top').replace(/\/$/, '');
-                const voice = encodeURIComponent('Microsoft Server Speech Text to Speech Voice (zh-CN, XiaoxiaoNeural)');
-                const url = `${endpoint}/api/text-to-speech?voice=${voice}&volume=100&rate=0&pitch=0&text=${encodeURIComponent('测试')}`;
-
-                const token = settings.msTtsAuthKey || MS_TTS_DEFAULT_TOKEN;
-                const response = await fetch(url, {
-                    headers: { 'Authorization': `Bearer ${token}` }
+                const url = buildReadAloudUrl({
+                    endpoint: settings.msTtsEndpoint || 'https://ra.yfi.moe',
+                    text: '这是一段语音测试。',
+                    voiceName: settings.msTtsVoice || 'zh-CN-XiaoxiaoNeural',
+                    token: settings.msTtsAuthKey,
+                    rate: settings.msTtsRate,
+                    pitch: settings.msTtsPitch,
+                    volume: settings.msTtsVolume,
                 });
 
+                const response = await apiFetch(url, { method: 'GET', headers: {} });
+
                 if (response.ok) {
-                    const contentType = response.headers.get('content-type');
-                    if (contentType?.includes('audio')) {
+                    const contentType = response.headers.get('content-type') || '';
+                    const buf = await response.arrayBuffer();
+                    if (contentType.includes('audio') || buf.byteLength > 100) {
                         setTtsTestStatus("success");
-                        setTtsTestMessage("✅ 微软 TTS 连接成功!");
+                        setTtsTestMessage(`✅ 微软 read-aloud TTS 连接成功! (${(buf.byteLength / 1024).toFixed(1)} KB)`);
                     } else {
                         setTtsTestStatus("error");
-                        setTtsTestMessage(`❌ 返回类型错误: ${contentType}`);
+                        setTtsTestMessage(`❌ 返回类型异常: ${contentType}`);
                     }
                 } else {
                     const err = await response.text();
                     setTtsTestStatus("error");
-                    setTtsTestMessage(`❌ ${response.status}: ${err.slice(0, 50)}`);
+                    setTtsTestMessage(`❌ ${response.status}: ${err.slice(0, 120)}`);
+                }
+            } else if (settings.ttsProvider === 'openai') {
+                const apiKey = (settings.openaiTtsApiKey || settings.apiKey || '').trim();
+                if (!apiKey) {
+                    setTtsTestStatus("error");
+                    setTtsTestMessage("请先填写 OpenAI TTS API Key");
+                    return;
+                }
+
+                const fallbackEndpoint = settings.apiType === 'openai' && settings.endpoint
+                    ? settings.endpoint
+                    : 'https://api.openai.com';
+                const url = buildOpenAiSpeechUrl(settings.openaiTtsEndpoint || fallbackEndpoint);
+                const model = (settings.openaiTtsModel || 'tts-1').trim();
+                const voice = resolveOpenAiVoice(settings.openaiTtsVoice);
+
+                const response = await apiFetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${apiKey}`,
+                    },
+                    body: {
+                        model,
+                        input: '这是一段语音测试。',
+                        voice,
+                        response_format: 'mp3',
+                        speed: settings.openaiTtsSpeed || 1.0,
+                    },
+                });
+
+                if (response.ok) {
+                    const buf = await response.arrayBuffer();
+                    setTtsTestStatus("success");
+                    setTtsTestMessage(`✅ OpenAI TTS (${model}/${voice}) 连接成功! (${(buf.byteLength / 1024).toFixed(1)} KB)`);
+                } else {
+                    const err = await response.text();
+                    setTtsTestStatus("error");
+                    setTtsTestMessage(`❌ ${response.status}: ${err.slice(0, 150)}`);
+                }
+            } else if (settings.ttsProvider === 'fish') {
+                const apiKey = (settings.fishTtsApiKey || '').trim();
+                if (!apiKey) {
+                    setTtsTestStatus("error");
+                    setTtsTestMessage("请先填写 Fish Audio API Key");
+                    return;
+                }
+
+                const url = buildFishTtsUrl(settings.fishTtsEndpoint);
+                const model = (settings.fishTtsModel || 's2-pro').trim();
+                const referenceId = resolveFishReferenceId(undefined, settings.fishTtsReferenceId);
+                const body: Record<string, unknown> = {
+                    text: '这是一段语音测试。',
+                    format: 'mp3',
+                    mp3_bitrate: 128,
+                    latency: settings.fishTtsLatency === 'balanced' ? 'balanced' : 'normal',
+                };
+                if (referenceId) {
+                    body.reference_id = referenceId;
+                }
+
+                const response = await apiFetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${apiKey}`,
+                        'model': model,
+                    },
+                    body,
+                });
+
+                if (response.ok) {
+                    const buf = await response.arrayBuffer();
+                    setTtsTestStatus("success");
+                    setTtsTestMessage(`✅ Fish Audio (${model}) 连接成功! (${(buf.byteLength / 1024).toFixed(1)} KB)`);
+                } else {
+                    const err = await response.text();
+                    setTtsTestStatus("error");
+                    setTtsTestMessage(`❌ ${response.status}: ${err.slice(0, 150)}`);
                 }
             } else {
                 const ttsKey = settings.ttsApiKey || settings.apiKey;

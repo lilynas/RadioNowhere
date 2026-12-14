@@ -337,10 +337,21 @@ export class CastDirector {
 
     /**
      * 为节目选角
+     * 支持传入常驻 DJ 池：主持类角色优先从 residentPool 抽取，嘉宾/旁白沿用动态选角
      */
-    selectCast(showType: ShowType, customRoleCount?: number): Cast {
+    selectCast(
+        showType: ShowType,
+        optionsOrCount?: number | { customRoleCount?: number; residentPool?: CastMember[] }
+    ): Cast {
         const template = SHOW_TEMPLATES.find(t => t.type === showType) || SHOW_TEMPLATES[0];
         this.usedVoices.clear();
+
+        const customRoleCount = typeof optionsOrCount === 'number'
+            ? optionsOrCount
+            : optionsOrCount?.customRoleCount;
+        const residentPool = typeof optionsOrCount === 'object'
+            ? (optionsOrCount?.residentPool || [])
+            : [];
 
         // 确定实际角色数量
         const [minCast, maxCast] = template.castSize;
@@ -348,10 +359,26 @@ export class CastDirector {
             ? Math.min(Math.max(customRoleCount, minCast), maxCast)
             : Math.min(template.roles.length, maxCast);
 
+        const HOST_ROLE_IDS = new Set(['host', 'host1', 'host2', 'anchor', 'dj']);
+        let residentIdx = 0;
+
         // 为每个角色分配音色
         const members: CastMember[] = [];
         for (let i = 0; i < roleCount && i < template.roles.length; i++) {
             const role = template.roles[i];
+
+            if (HOST_ROLE_IDS.has(role.id) && residentIdx < residentPool.length) {
+                const resident = residentPool[residentIdx++];
+                this.usedVoices.add(resident.voiceName);
+                members.push({
+                    roleId: role.id,
+                    roleName: resident.roleName,
+                    voiceName: resident.voiceName,
+                    personality: resident.personality
+                });
+                continue;
+            }
+
             const voice = this.matchVoice(role.voiceTraits);
 
             members.push({
@@ -425,9 +452,23 @@ export class CastDirector {
 
     /**
      * 随机选择节目类型
-     * 使用加权随机，覆盖全部节目类型
+     * 支持传入电台级权重覆盖（weightsOverride），未传入时沿用全局默认权重
      */
-    randomShowType(): ShowType {
+    randomShowType(weightsOverride?: Partial<Record<ShowType, number>>): ShowType {
+        if (weightsOverride && Object.keys(weightsOverride).length > 0) {
+            const entries = (Object.entries(weightsOverride) as Array<[ShowType, number]>)
+                .filter(([, w]) => typeof w === 'number' && w > 0);
+            if (entries.length > 0) {
+                const total = entries.reduce((sum, [, w]) => sum + w, 0);
+                let threshold = Math.random() * total;
+                for (const [type, weight] of entries) {
+                    threshold -= weight;
+                    if (threshold <= 0) return type;
+                }
+                return entries[0][0];
+            }
+        }
+
         const hour = new Date().getHours();
 
         const weights: Record<ShowType, number> = {

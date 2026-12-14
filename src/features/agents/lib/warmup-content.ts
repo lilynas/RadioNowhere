@@ -8,14 +8,33 @@ import { audioMixer } from '@shared/services/audio-service/mixer';
 import { radioMonitor } from '@shared/services/monitor-service';
 import { searchMusic, getMusicUrl } from '@features/music-search/lib/gd-music-service';
 import { AUDIO, TRANSITION } from '@shared/utils/constants';
+import { StationConfig, StationShift } from '@features/stations/lib/station-types';
+import { getActiveStation } from '@features/stations/lib/station-store';
+import { getCurrentShift } from '@features/stations/lib/station-registry';
+
+// 按电台+档期缓存开场问候语音频，避免切台重复消耗 TTS
+const greetingAudioCache = new Map<string, ArrayBuffer>();
 
 /**
- * 获取快速问候语（不调用 AI，直接生成）
+ * 获取电台专属快速问候语（不调用 AI，直接生成）
  */
-export function getQuickGreeting(): string {
+export function getQuickGreeting(station?: StationConfig, shift?: StationShift): string {
+    const activeStation = station ?? getActiveStation();
+    const activeShift = shift ?? getCurrentShift(activeStation);
+
+    if (activeStation.id === 'news') {
+        return `您正在收听 ${activeStation.frequency} ${activeStation.name}，${activeShift.label}。正在为您连线最新资讯，请稍候。`;
+    }
+    if (activeStation.id === 'talk') {
+        return `欢迎调频到 ${activeStation.frequency} ${activeStation.name}，${activeShift.label}马上开聊。`;
+    }
+    if (activeStation.id !== 'nowhere') {
+        return `您正在收听 ${activeStation.frequency} ${activeStation.name}，${activeShift.label}。先听一段好音乐，节目马上继续。`;
+    }
+
     const hour = new Date().getHours();
     const greetings: Record<string, string> = {
-        morning: '早安！欢迎收听电台，新的一天，让我们用音乐和好心情开始。节目正在准备中，先来一首歌吧。',
+        morning: '早安！欢迎收听无处电台，新的一天，让我们用音乐和好心情开始。节目正在准备中，先来一首歌吧。',
         noon: '午安！欢迎收听午间电台。工作之余，放松一下。节目马上开始，先听一首轻松的。',
         afternoon: '下午好！欢迎收听下午茶电台。一杯咖啡，一首歌，享受惬意午后。节目正在准备中。',
         evening: '傍晚好！欢迎收听晚间电台。结束了一天的忙碌，让音乐温暖你归家的路。',
@@ -32,31 +51,50 @@ export function getQuickGreeting(): string {
 }
 
 /**
- * 播放预热内容（问候语 + 背景音乐循环）
+ * 播放电台预热内容（按台缓存问候语 + 背景音乐切入）
  */
 export async function playWarmupContent(
-    searchAndPlayIntroMusic: () => Promise<string | null>
+    searchAndPlayIntroMusic: () => Promise<string | null>,
+    station?: StationConfig
 ): Promise<void> {
-    console.log('[Director] Starting warmup content...');
-    radioMonitor.updateStatus('DIRECTOR', 'BUSY', 'Playing warmup...');
+    const activeStation = station ?? getActiveStation();
+    const activeShift = getCurrentShift(activeStation);
+    console.log(`[Director] Starting warmup content for [${activeStation.id}]...`);
+    radioMonitor.updateStatus('DIRECTOR', 'BUSY', `[${activeStation.frequency}] Playing warmup...`);
 
     try {
-        // 1. 先开始播放背景音乐
-        searchAndPlayIntroMusic();
+        // 1. 音乐台先开始播放背景音乐（资讯/纯谈话台跳过音乐，避免违和）
+        if (activeStation.category === 'music') {
+            void searchAndPlayIntroMusic();
+        }
 
-        // 2. 同时生成简短的开场问候语
-        const greeting = getQuickGreeting();
-        const ttsResult = await ttsAgent.generateSpeech(
-            greeting,
-            'host1',
-            { mood: 'warm', priority: 10 }
-        );
+        // 2. 优先命中本台+本班次的缓存问候语，零额外 TTS 成本
+        const cacheKey = `${activeStation.id}:${activeShift.id}`;
+        let audioData = greetingAudioCache.get(cacheKey);
+
+        if (!audioData) {
+            const greeting = getQuickGreeting(activeStation, activeShift);
+            const residentVoice = activeShift.residentPool[0]?.voiceName;
+            const ttsResult = await ttsAgent.generateSpeech(
+                greeting,
+                'host1',
+                { mood: 'warm', priority: 10, voiceName: residentVoice }
+            );
+            if (ttsResult.success && ttsResult.audioData) {
+                audioData = ttsResult.audioData;
+                greetingAudioCache.set(cacheKey, audioData);
+            }
+        }
 
         // 3. 播放问候语（叠加在音乐上）
-        if (ttsResult.success && ttsResult.audioData) {
-            await audioMixer.fadeMusic(0.15, 500);
-            await audioMixer.playVoice(ttsResult.audioData);
-            await audioMixer.fadeMusic(0.7, 1000);
+        if (audioData) {
+            if (activeStation.category === 'music') {
+                await audioMixer.fadeMusic(0.15, 500);
+            }
+            await audioMixer.playVoice(audioData);
+            if (activeStation.category === 'music') {
+                await audioMixer.fadeMusic(0.7, 1000);
+            }
         }
 
         radioMonitor.log('DIRECTOR', 'Warmup content playing', 'info');

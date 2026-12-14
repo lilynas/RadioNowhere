@@ -1,0 +1,57 @@
+{
+  "stationId": "blues",
+  "seedBuckets": {
+    "Delta & Acoustic Blues": [
+      "Robert Johnson",
+      "Muddy Waters",
+      "John Lee Hooker",
+      "Lead Belly",
+      "Son House",
+      "Mississippi John Hurt"
+    ],
+    "Chicago Blues": [
+      "Howlin' Wolf",
+      "Buddy Guy",
+      "Little Walter",
+      "Willie Dixon",
+      "Otis Rush",
+      "Magic Sam"
+    ],
+    "Electric & Modern Blues": [
+      "B.B. King",
+      "Albert King",
+      "Freddie King",
+      "Stevie Ray Vaughan",
+      "Gary Moore",
+      "Joe Bonamassa",
+      "John Mayer"
+    ],
+    "Soul & R&B Blues": [
+      "Ray Charles",
+      "Etta James",
+      "Otis Redding",
+      "Bill Withers",
+      "Al Green",
+      "Aretha Franklin",
+      "Sam Cooke"
+    ],
+    "Blues Rock": [
+      "Eric Clapton",
+      "Jimi Hendrix",
+      "The Allman Brothers Band",
+      "ZZ Top",
+      "Gary Clark Jr.",
+      "The Black Keys",
+      "Rory Gallagher"
+    ],
+    "Classic Road Rock": [
+      "Dire Straits",
+      "Fleetwood Mac",
+      "Creedence Clearwater Revival",
+      "Eagles",
+      "Tom Petty",
+      "Bruce Springsteen",
+      "Lynyrd Skynyrd"
+    ]
+  }
+}

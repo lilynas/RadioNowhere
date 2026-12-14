@@ -7,6 +7,7 @@ import {
     TimelineBlock,
     PlayerState
 } from '@shared/types/radio-core';
+import { Cast } from '@features/content/lib/cast-system';
 import { IGDMusicTrack } from '@features/music-search/lib/gd-music-service';
 
 /**
@@ -46,6 +47,7 @@ export interface DirectorState {
 
     // 双缓冲
     nextTimeline: ShowTimeline | null;
+    pendingCast: Cast | null;
     isPreparingNext: boolean;
 
     // 常量
@@ -69,6 +71,7 @@ export function createDefaultState(): DirectorState {
         musicCoverCache: new Map(),
         isPreparing: new Set(),
         nextTimeline: null,
+        pendingCast: null,
         isPreparingNext: false,
         MUSIC_URL_TTL_MS: 20 * 60 * 1000
     };

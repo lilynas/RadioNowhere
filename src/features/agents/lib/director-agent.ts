@@ -25,6 +25,20 @@ import { mailQueue } from '@features/feedback/lib/mail-queue';
 import { AUDIO, SHOW, AGENT } from '@shared/utils/constants';
 import { timeAnnouncementService } from '@features/time-announcement/lib/announcer';
 import { recordShow } from '@features/history-tracking/lib/history-manager';
+import { getRandomTrack, getMusicUrl } from '@features/music-search/lib/gd-music-service';
+import { getActiveStation, setActiveStationId } from '@features/stations/lib/station-store';
+import { getStation } from '@features/stations/lib/station-registry';
+import { StationId } from '@features/stations/lib/station-types';
+import { buildCandidatePool } from '@features/stations/lib/music-discovery';
+
+interface StationTimelineCacheEntry {
+    timeline: ShowTimeline;
+    blockIndex: number;
+    savedAt: number;
+}
+
+const STATION_CACHE_TTL_MS = 30 * 60 * 1000; // 30 分钟内切回从下一块继续
+const SWITCH_DEBOUNCE_MS = 300;
 
 // ================== 导入模块 ==================
 import { DirectorState, createDefaultState } from './director-types';
@@ -42,6 +56,10 @@ export class DirectorAgent {
 
     // 后台预加载 worker
     private preloadWorkerRef: { current: ReturnType<typeof setInterval> | null } = { current: null };
+    private writerAbortController: AbortController | null = null;
+    private stationCache = new Map<StationId, StationTimelineCacheEntry>();
+    private switchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    private lastStartOptions?: Parameters<DirectorAgent['startShow']>[0];
 
     // ================== 公开方法 ==================
 
@@ -65,6 +83,7 @@ export class DirectorAgent {
         this.state.isRunning = true;
         this.state.currentSessionId++;
         const sessionId = this.state.currentSessionId;
+        this.lastStartOptions = options;
         ttsAgent.reset();
 
         if (options) {
@@ -85,10 +104,65 @@ export class DirectorAgent {
     }
 
     /**
+     * GTA 风格平滑切台：300ms 防抖 + 调频白噪音 + 台级缓存恢复 + 中止旧请求
+     */
+    switchStation(nextId: StationId): void {
+        const currentStation = getActiveStation();
+        if (currentStation.id === nextId && !this.switchDebounceTimer) {
+            return;
+        }
+
+        // 先保存当前台的播放进度（供 30 分钟内切回续播）
+        if (this.state.context && this.state.context.timeline.blocks.length > 0) {
+            this.stationCache.set(currentStation.id, {
+                timeline: this.state.context.timeline,
+                blockIndex: Math.min(
+                    this.state.context.currentBlockIndex + 1,
+                    this.state.context.timeline.blocks.length
+                ),
+                savedAt: Date.now(),
+            });
+        }
+
+        // 立刻更新激活电台（UI 立即响应），但 LLM/音频切换防抖 300ms
+        setActiveStationId(nextId);
+
+        if (this.switchDebounceTimer) {
+            clearTimeout(this.switchDebounceTimer);
+        }
+
+        this.switchDebounceTimer = setTimeout(() => {
+            this.switchDebounceTimer = null;
+            void this.commitStationSwitch(nextId);
+        }, SWITCH_DEBOUNCE_MS);
+    }
+
+    private async commitStationSwitch(targetId: StationId): Promise<void> {
+        const wasRunning = this.state.isRunning;
+        if (!wasRunning) return;
+
+        const targetStation = getStation(targetId);
+        radioMonitor.log('DIRECTOR', `Switching station -> [${targetStation.frequency} ${targetStation.name}]`, 'info');
+
+        // 1. 中止当前台所有在途请求
+        this.stopShow();
+
+        // 2. 播放 450ms 调频白噪音
+        await audioMixer.playRadioStatic(450);
+
+        // 3. 启动新台
+        void this.startShow(this.lastStartOptions || {});
+    }
+
+    /**
      * 停止节目
      */
     stopShow(): void {
         this.state.isRunning = false;
+        if (this.writerAbortController) {
+            this.writerAbortController.abort();
+            this.writerAbortController = null;
+        }
         PreloadManager.stopPreloadWorker(this.preloadWorkerRef);
         audioMixer.stopAll();
         ttsAgent.abort();
@@ -99,6 +173,7 @@ export class DirectorAgent {
         this.state.musicCoverCache.clear();
         this.state.isPreparing.clear();
         this.state.nextTimeline = null;
+        this.state.pendingCast = null;
         this.state.isPreparingNext = false;
         globalState.reset();
         radioMonitor.updateStatus('DIRECTOR', 'IDLE', 'Disconnected');
@@ -190,28 +265,48 @@ export class DirectorAgent {
                 if (isFirstRun) {
                     isFirstRun = false;
 
-                    WarmupContent.playWarmupContent(() => this.searchAndPlayIntroMusic());
-                    const timelinePromise = this.generateMainTimeline(theme, userRequest);
-
-                    currentTimeline = await timelinePromise;
-                    await this.setupTimeline(currentTimeline);
-                    radioMonitor.updateStatus('DIRECTOR', 'BUSY', 'Preparing audio...');
-
-                    const preloadCount = getSettings().preloadBlockCount;
-                    const preparePromise = this.prepareBlocks(0, preloadCount);
-
-                    await PreloadManager.waitForFirstBlockReady(
-                        this.state, currentTimeline, 15000, (ms) => this.delay(ms)
+                    const activeStation = getActiveStation();
+                    const cachedEntry = this.stationCache.get(activeStation.id);
+                    const hasValidCache = Boolean(
+                        cachedEntry &&
+                        Date.now() - cachedEntry.savedAt < STATION_CACHE_TTL_MS &&
+                        cachedEntry.blockIndex < cachedEntry.timeline.blocks.length
                     );
 
-                    await audioMixer.fadeMusic(0, 1500);
-                    audioMixer.stopAll();
-                    audioMixer.setMusicVolume(AUDIO.MUSIC_DEFAULT_VOLUME);
-                    await this.delay(300);
+                    if (hasValidCache && cachedEntry) {
+                        radioMonitor.log('DIRECTOR', `Resuming cached timeline for [${activeStation.id}] at block ${cachedEntry.blockIndex}`, 'info');
+                        currentTimeline = cachedEntry.timeline;
+                        this.stationCache.delete(activeStation.id);
+                        await this.setupTimeline(currentTimeline, true);
+                        if (this.state.context) {
+                            this.state.context.currentBlockIndex = cachedEntry.blockIndex;
+                        }
+                        const preloadCount = getSettings().preloadBlockCount;
+                        await this.prepareBlocks(cachedEntry.blockIndex, preloadCount);
+                    } else {
+                        WarmupContent.playWarmupContent(() => this.searchAndPlayIntroMusic(), activeStation);
+                        const timelinePromise = this.generateMainTimeline(theme, userRequest);
 
-                    preparePromise.catch(err => {
-                        radioMonitor.log('DIRECTOR', `Background prepare warning: ${err}`, 'warn');
-                    });
+                        currentTimeline = await timelinePromise;
+                        await this.setupTimeline(currentTimeline, true);
+                        radioMonitor.updateStatus('DIRECTOR', 'BUSY', 'Preparing audio...');
+
+                        const preloadCount = getSettings().preloadBlockCount;
+                        const preparePromise = this.prepareBlocks(0, preloadCount);
+
+                        await PreloadManager.waitForFirstBlockReady(
+                            this.state, currentTimeline, 15000, (ms) => this.delay(ms)
+                        );
+
+                        await audioMixer.fadeMusic(0, 1500);
+                        audioMixer.stopAll();
+                        audioMixer.setMusicVolume(AUDIO.MUSIC_DEFAULT_VOLUME);
+                        await this.delay(300);
+
+                        preparePromise.catch(err => {
+                            radioMonitor.log('DIRECTOR', `Background prepare warning: ${err}`, 'warn');
+                        });
+                    }
                 } else if (nextTimeline && nextTimelineReady) {
                     radioMonitor.log('DIRECTOR', 'Using pre-generated timeline', 'info');
                     currentTimeline = nextTimeline;
@@ -222,15 +317,15 @@ export class DirectorAgent {
                     audioMixer.stopAll();
                     await this.delay(200);
 
-                    // 清空旧节目的 TTS 缓存，防止音频串用
-                    this.state.preparedAudio.clear();
-                    radioMonitor.log('DIRECTOR', 'Cleared TTS cache for new program', 'trace');
+                    // 仅清理旧节目的 TTS 缓存，保留新节目已预加载的音频
+                    this.pruneAudioExcept(currentTimeline);
+                    radioMonitor.log('DIRECTOR', 'Pruned old TTS cache, keeping preloaded audio for new program', 'trace');
 
                     radioMonitor.log('DIRECTOR', 'Playing transition music...', 'info');
                     await WarmupContent.playTransitionMusic((ms) => this.delay(ms));
                     await this.delay(800);  // 增加缓冲时间
 
-                    await this.setupTimeline(currentTimeline);
+                    await this.setupTimeline(currentTimeline, true);
                     radioMonitor.updateStatus('DIRECTOR', 'BUSY', 'Preparing audio...');
                     const preloadCount = getSettings().preloadBlockCount;
                     await this.prepareBlocks(0, preloadCount);
@@ -240,13 +335,13 @@ export class DirectorAgent {
                     audioMixer.stopMusic();
                     audioMixer.setMusicVolume(AUDIO.MUSIC_DEFAULT_VOLUME);
 
-                    // 清空旧节目的 TTS 缓存，防止音频串用
-                    this.state.preparedAudio.clear();
-
                     const pendingMail = mailQueue.getNext();
                     currentTimeline = await this.generateMainTimeline(undefined, pendingMail?.content);
 
-                    await this.setupTimeline(currentTimeline);
+                    // 仅清理旧节目缓存
+                    this.pruneAudioExcept(currentTimeline);
+
+                    await this.setupTimeline(currentTimeline, true);
                     radioMonitor.updateStatus('DIRECTOR', 'BUSY', 'Preparing audio...');
                     const preloadCount = getSettings().preloadBlockCount;
                     await this.prepareBlocks(0, preloadCount);
@@ -257,25 +352,29 @@ export class DirectorAgent {
 
                 const executePromise = this.executeTimeline(sessionId);
 
-                // 并行准备下一期
+                // 并行准备下一期（带异常保护，避免 unhandled rejection）
                 (async () => {
-                    const halfwayDelay = Math.max(AGENT.HALFWAY_DELAY_MIN_MS, (currentTimeline.blocks.length * 3000) / 2);
-                    await this.delay(halfwayDelay);
+                    try {
+                        const halfwayDelay = Math.max(AGENT.HALFWAY_DELAY_MIN_MS, (currentTimeline.blocks.length * 3000) / 2);
+                        await this.delay(halfwayDelay);
 
-                    if (!this.state.isRunning || !isValidSession()) return;
+                        if (!this.state.isRunning || !isValidSession()) return;
 
-                    radioMonitor.log('DIRECTOR', 'Pre-generating next timeline...', 'info');
-                    const pendingMail = mailQueue.getNext();
-                    nextTimeline = await this.generateMainTimeline(undefined, pendingMail?.content);
+                        radioMonitor.log('DIRECTOR', 'Pre-generating next timeline...', 'info');
+                        const pendingMail = mailQueue.getNext();
+                        nextTimeline = await this.generateMainTimeline(undefined, pendingMail?.content);
 
-                    if (!this.state.isRunning || !isValidSession() || !nextTimeline) return;
+                        if (!this.state.isRunning || !isValidSession() || !nextTimeline) return;
 
-                    await this.setupTimeline(nextTimeline, false);
-                    const halfBlocks = Math.ceil(nextTimeline.blocks.length / 2);
-                    await this.prepareBlocksForTimeline(nextTimeline, 0, halfBlocks);
+                        await this.setupTimeline(nextTimeline, false);
+                        const halfBlocks = Math.ceil(nextTimeline.blocks.length / 2);
+                        await this.prepareBlocksForTimeline(nextTimeline, 0, halfBlocks);
 
-                    nextTimelineReady = true;
-                    radioMonitor.log('DIRECTOR', 'Next timeline ready', 'info');
+                        nextTimelineReady = true;
+                        radioMonitor.log('DIRECTOR', 'Next timeline ready', 'info');
+                    } catch (err) {
+                        radioMonitor.log('DIRECTOR', `Background next-timeline pre-generation failed: ${err}`, 'warn');
+                    }
                 })();
 
                 await executePromise;
@@ -295,55 +394,107 @@ export class DirectorAgent {
 
     private async generateMainTimeline(theme?: string, userRequest?: string): Promise<ShowTimeline> {
         const duration = SHOW.MAIN_DURATION;
-        console.log(`[Director] Generating new timeline (${duration}s)...`);
-        radioMonitor.updateStatus('DIRECTOR', 'BUSY', 'Generating timeline...');
-        return writerAgent.generateTimeline(duration, theme, userRequest);
+        const station = getActiveStation();
+        console.log(`[Director] Generating new timeline for [${station.id}] (${duration}s)...`);
+        radioMonitor.updateStatus('DIRECTOR', 'BUSY', `[${station.frequency}] Generating timeline...`);
+
+        if (this.writerAbortController) {
+            this.writerAbortController.abort();
+        }
+        const controller = new AbortController();
+        this.writerAbortController = controller;
+
+        return writerAgent.generateTimeline(duration, theme, userRequest, undefined, {
+            station,
+            signal: controller.signal,
+        });
     }
 
     private async setupTimeline(timeline: ShowTimeline, broadcast: boolean = true): Promise<void> {
         console.log('[Director] New timeline generated:', timeline.id, 'with', timeline.blocks.length, 'blocks');
 
-        if (broadcast) {
-            radioMonitor.emitTimeline(timeline);
+        const generatedCast = writerAgent.getCurrentCast();
+
+        if (!broadcast) {
+            // 后台预生成：暂存演员阵容，避免覆盖当前正在播放节目的音色
+            if (generatedCast) {
+                this.state.pendingCast = generatedCast;
+            }
+            return;
         }
 
-        const cast = writerAgent.getCurrentCast();
-        if (cast) {
-            ttsAgent.setActiveCast(cast);
+        radioMonitor.emitTimeline(timeline);
+
+        // 正式切换：优先应用暂存的阵容
+        const castToApply = this.state.pendingCast || generatedCast;
+        this.state.pendingCast = null;
+        if (castToApply) {
+            ttsAgent.setActiveCast(castToApply);
         }
 
-        if (broadcast) {
-            if (this.state.context) {
-                this.state.context.timeline = timeline;
-                this.state.context.currentBlockIndex = 0;
-                this.state.context.onTimelineReady?.(timeline);
-            } else {
-                this.state.context = {
-                    timeline,
-                    currentBlockIndex: 0,
-                    isPaused: false,
-                };
+        if (this.state.context) {
+            this.state.context.timeline = timeline;
+            this.state.context.currentBlockIndex = 0;
+            this.state.context.onTimelineReady?.(timeline);
+        } else {
+            this.state.context = {
+                timeline,
+                currentBlockIndex: 0,
+                isPaused: false,
+            };
+        }
+    }
+
+    /**
+     * 仅清理不属于指定时间线的预加载音频，避免误清下一期已准备好的 TTS 缓存
+     */
+    private pruneAudioExcept(keepTimeline: ShowTimeline): void {
+        const keepPrefixes = keepTimeline.blocks
+            .filter(b => b.type === 'talk')
+            .map(b => `${b.id}-`);
+
+        for (const key of this.state.preparedAudio.keys()) {
+            const shouldKeep = keepPrefixes.some(prefix => key.startsWith(prefix));
+            if (!shouldKeep) {
+                this.state.preparedAudio.delete(key);
             }
         }
     }
 
     private async searchAndPlayIntroMusic(): Promise<string | null> {
-        const hour = new Date().getHours();
-        let keyword = 'lofi chill';
+        const station = getActiveStation();
+        if (station.category !== 'music') {
+            return null;
+        }
 
-        if (hour >= 6 && hour < 9) {
-            keyword = 'morning upbeat positive';
-        } else if (hour >= 9 && hour < 18) {
-            keyword = 'work focus ambient';
-        } else if (hour >= 18 && hour < 21) {
-            keyword = 'evening jazz relaxing';
+        let keyword = 'lofi chill';
+        if (station.musicProfile) {
+            const candidates = buildCandidatePool(station, undefined, { count: 3 });
+            if (candidates.length > 0) {
+                keyword = candidates[0].artist;
+            }
         } else {
-            keyword = 'night lofi sleep';
+            const hour = new Date().getHours();
+            if (hour >= 6 && hour < 9) {
+                keyword = 'morning upbeat positive';
+            } else if (hour >= 9 && hour < 18) {
+                keyword = 'work focus ambient';
+            } else if (hour >= 18 && hour < 21) {
+                keyword = 'evening jazz relaxing';
+            } else {
+                keyword = 'night lofi sleep';
+            }
         }
 
         try {
-            const result = await audioMixer.playMusicFromSearch(keyword);
-            return result ? keyword : null;
+            const track = await getRandomTrack(keyword);
+            if (!track) return null;
+            const url = await getMusicUrl(track.id, 320, track.source);
+            if (!url) return null;
+            // 模拟直播切入：随机从 15~45 秒处淡入（若音频源不支持 seek 会自动降级从头淡入）
+            const startOffsetSec = 15 + Math.floor(Math.random() * 30);
+            const result = await audioMixer.playMusic(url, { fadeIn: 1000, startOffsetSec });
+            return result.success ? keyword : null;
         } catch {
             return null;
         }
@@ -475,11 +626,20 @@ export class DirectorAgent {
                 const maxWait = 10000;
                 const startWait = Date.now();
 
-                while (!PreloadManager.isBlockPrepared(this.state, block) && Date.now() - startWait < maxWait) {
+                while (
+                    this.state.isRunning &&
+                    isValidSession() &&
+                    !PreloadManager.isBlockPrepared(this.state, block) &&
+                    Date.now() - startWait < maxWait
+                ) {
                     await this.delay(150);
                     if (this.state.skipRequested) {
                         break;
                     }
+                }
+
+                if (!this.state.isRunning || !isValidSession()) {
+                    break;
                 }
 
                 if (!PreloadManager.isBlockPrepared(this.state, block)) {

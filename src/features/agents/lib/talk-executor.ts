@@ -10,7 +10,15 @@ import { radioMonitor } from '@shared/services/monitor-service';
 import { globalState } from '@shared/stores/global-state';
 import { getSettings } from '@shared/services/storage-service/settings';
 import { AUDIO } from '@shared/utils/constants';
+import { getActiveStation } from '@features/stations/lib/station-store';
 import { DirectorState } from './director-types';
+
+function shouldUseTelephoneFilter(speaker: string): boolean {
+    const station = getActiveStation();
+    if (!station.useCallInFilter) return false;
+    const lower = speaker.toLowerCase();
+    return lower.includes('guest') || lower.includes('caller') || lower.includes('listener');
+}
 
 /**
  * 预处理说话块（智能选择批量/分开 TTS）
@@ -51,6 +59,9 @@ export async function prepareTalkBlockBatched(
 
         if (result.success && result.audioData) {
             state.preparedAudio.set(batchAudioId, result.audioData);
+        } else {
+            console.warn('Batched TTS returned failure, falling back to single-line TTS:', result.error);
+            await prepareTalkBlockSingle(state, block);
         }
     } catch (error) {
         console.error('Batched TTS preparation failed:', error);
@@ -207,7 +218,7 @@ export async function executeTalkBlockSingle(
 
         if (audioData) {
             try {
-                await audioMixer.playVoice(audioData);
+                await audioMixer.playVoice(audioData, { telephone: shouldUseTelephoneFilter(script.speaker) });
             } catch (e) {
                 console.warn('[Director] Voice playback failed, skipping:', e);
             }
@@ -219,7 +230,7 @@ export async function executeTalkBlockSingle(
                     { mood: script.mood, customStyle: script.voiceStyle, voiceName: script.voiceName }
                 );
                 if (result.success && result.audioData) {
-                    await audioMixer.playVoice(result.audioData);
+                    await audioMixer.playVoice(result.audioData, { telephone: shouldUseTelephoneFilter(script.speaker) });
                 }
             } catch (e) {
                 console.warn('[Director] TTS error, continuing:', e);

@@ -5,7 +5,7 @@
 const STORAGE_KEY = "radio_nowhere_settings";
 
 export type ApiType = "openai" | "gemini" | "vertexai";
-export type TTSProvider = "gemini" | "microsoft";
+export type TTSProvider = "gemini" | "microsoft" | "openai" | "fish";
 
 export interface IApiSettings {
     endpoint: string;      // API base URL (e.g., https://api.openai.com)
@@ -25,13 +25,31 @@ export interface IApiSettings {
     ttsVoice: string;      // 默认语音 (Gemini)
     ttsUseVertex: boolean; // 是否在 TTS 时使用 Vertex AI 配置
 
-    // Microsoft TTS 配置
-    msTtsEndpoint: string;     // Microsoft TTS API 地址 (默认: https://tts.cjack.top)
-    msTtsVoice: string;        // Microsoft 音色全名
+    // Microsoft TTS (yy4382/read-aloud) 配置
+    msTtsEndpoint: string;     // read-aloud API 地址 (默认: https://ra.yfi.moe)
+    msTtsVoice: string;        // Microsoft 音色 ShortName (如 zh-CN-XiaoxiaoNeural)
     msTtsVolume: number;       // 音量 (0-100)
     msTtsRate: number;         // 语速 (-10 to 10)
     msTtsPitch: number;        // 音调 (-10 to 10)
-    msTtsAuthKey: string;      // 可选的 Bearer token
+    msTtsAuthKey: string;      // 可选的 query token 参数
+
+    // 标准 OpenAI TTS (/v1/audio/speech) 配置
+    openaiTtsEndpoint: string; // OpenAI TTS Endpoint (留空则沿用主 endpoint 或官方)
+    openaiTtsApiKey: string;   // OpenAI TTS API Key (留空则沿用主 apiKey)
+    openaiTtsModel: string;    // 模型名 (tts-1, tts-1-hd, gpt-4o-mini-tts 等)
+    openaiTtsVoice: string;    // 默认音色 (alloy, nova, onyx, shimmer 等)
+    openaiTtsSpeed: number;    // 语速 (0.25 - 4.0)
+
+    // Fish Audio 原生 TTS (/v1/tts) 配置
+    fishTtsEndpoint: string;     // 默认: https://api.fish.audio
+    fishTtsApiKey: string;       // Fish Audio API Key
+    fishTtsModel: string;        // HTTP header model (s3-pro, s2-pro, s1, speech-1.6 等)
+    fishTtsReferenceId: string;  // 可选音色模型 ID (reference_id)
+    fishTtsLatency: "normal" | "balanced"; // 延迟模式
+
+    // 现实世界感知配置（Phase 3）
+    weatherCity: string;         // 城市名（Open-Meteo 免 Key 实时天气，留空不播天气）
+    customNewsEndpoint: string;  // 可选自定义 RSS 或 DailyHotApi JSON 地址
 
     // 播放配置
     preloadBlockCount: number;  // 提前准备的 block 数量 (推荐: 5)
@@ -51,13 +69,28 @@ export const DEFAULT_SETTINGS: IApiSettings = {
     ttsModel: "gemini-2.5-flash-preview-tts",
     ttsVoice: "Aoede",
     ttsUseVertex: false,
-    // Microsoft TTS
-    msTtsEndpoint: "https://tts.cjack.top",
-    msTtsVoice: "Microsoft Server Speech Text to Speech Voice (zh-CN, XiaoxiaoNeural)",
+    // Microsoft TTS (yy4382/read-aloud)
+    msTtsEndpoint: "https://ra.yfi.moe",
+    msTtsVoice: "zh-CN-XiaoxiaoNeural",
     msTtsVolume: 100,
     msTtsRate: 0,
     msTtsPitch: 0,
     msTtsAuthKey: "",
+    // OpenAI TTS
+    openaiTtsEndpoint: "",
+    openaiTtsApiKey: "",
+    openaiTtsModel: "tts-1",
+    openaiTtsVoice: "nova",
+    openaiTtsSpeed: 1.0,
+    // Fish Audio TTS
+    fishTtsEndpoint: "https://api.fish.audio",
+    fishTtsApiKey: "",
+    fishTtsModel: "s2-pro",
+    fishTtsReferenceId: "",
+    fishTtsLatency: "normal",
+    // 现实世界感知
+    weatherCity: "",
+    customNewsEndpoint: "",
     // 播放配置
     preloadBlockCount: 3,
 };
@@ -110,6 +143,21 @@ export function getSettings(): IApiSettings {
             msTtsRate: parsed.msTtsRate ?? DEFAULT_SETTINGS.msTtsRate,
             msTtsPitch: parsed.msTtsPitch ?? DEFAULT_SETTINGS.msTtsPitch,
             msTtsAuthKey: parsed.msTtsAuthKey ?? DEFAULT_SETTINGS.msTtsAuthKey,
+            // OpenAI TTS
+            openaiTtsEndpoint: parsed.openaiTtsEndpoint ?? DEFAULT_SETTINGS.openaiTtsEndpoint,
+            openaiTtsApiKey: parsed.openaiTtsApiKey ?? DEFAULT_SETTINGS.openaiTtsApiKey,
+            openaiTtsModel: parsed.openaiTtsModel ?? DEFAULT_SETTINGS.openaiTtsModel,
+            openaiTtsVoice: parsed.openaiTtsVoice ?? DEFAULT_SETTINGS.openaiTtsVoice,
+            openaiTtsSpeed: parsed.openaiTtsSpeed ?? DEFAULT_SETTINGS.openaiTtsSpeed,
+            // Fish Audio TTS
+            fishTtsEndpoint: parsed.fishTtsEndpoint ?? DEFAULT_SETTINGS.fishTtsEndpoint,
+            fishTtsApiKey: parsed.fishTtsApiKey ?? DEFAULT_SETTINGS.fishTtsApiKey,
+            fishTtsModel: parsed.fishTtsModel ?? DEFAULT_SETTINGS.fishTtsModel,
+            fishTtsReferenceId: parsed.fishTtsReferenceId ?? DEFAULT_SETTINGS.fishTtsReferenceId,
+            fishTtsLatency: parsed.fishTtsLatency ?? DEFAULT_SETTINGS.fishTtsLatency,
+            // 现实世界感知
+            weatherCity: parsed.weatherCity ?? DEFAULT_SETTINGS.weatherCity,
+            customNewsEndpoint: parsed.customNewsEndpoint ?? DEFAULT_SETTINGS.customNewsEndpoint,
             // 播放配置
             preloadBlockCount: parsed.preloadBlockCount ?? DEFAULT_SETTINGS.preloadBlockCount,
         };

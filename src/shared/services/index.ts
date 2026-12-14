@@ -1,5 +1,5 @@
 // AI Service
-export { callGenerativeAI, generateSegment, testConnection, fetchModels } from './ai-service';
+export { callGenerativeAI, testConnection, fetchModels } from './ai-service';
 
 // Audio Service
 export { audioMixer } from './audio-service/mixer';

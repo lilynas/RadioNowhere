@@ -3,8 +3,8 @@
  * 具备工具调用能力，可搜索音乐、获取歌词、自我校验
  */
 
-import { getSettings } from '@shared/services/storage-service/settings';
 import { RADIO, AGENT } from '@shared/utils/constants';
+import { callChatCompletion, ChatMessage } from '@shared/services/ai-service';
 import {
     ShowTimeline,
 } from '@shared/types/radio-core';
@@ -23,6 +23,19 @@ import { buildPromptByType } from './prompt-templates';
 import { getGenrePromptSection, getGenreSuggestions, recordUsedGenre } from '@features/music-search/lib/genre-wheel';
 import { SHOW_SEGMENT_STRUCTURES } from '@shared/types/segment';
 import { getUserPreferencePromptContext } from '@features/user-preferences/lib';
+import { getActiveStation } from '@features/stations/lib/station-store';
+import { getCurrentShift } from '@features/stations/lib/station-registry';
+import { StationConfig, StationShift } from '@features/stations/lib/station-types';
+import {
+    buildCandidatePool,
+    computeAndLogDiversityStats,
+    formatCandidatePoolForPrompt,
+    MusicCandidate,
+} from '@features/stations/lib/music-discovery';
+import {
+    buildWorldSnapshot,
+    formatWorldSnapshotForPrompt,
+} from '@features/real-world/lib/world-snapshot';
 
 // ================== Constants ==================
 
@@ -102,6 +115,10 @@ export class WriterAgent {
     private currentShowConfig: ShowConfig = getShowConfig('talk');
     private activeToolNames: string[] = [];
     private currentGenreSuggestions: string[] = [];
+    private currentStation: StationConfig = getActiveStation();
+    private currentShift: StationShift = getCurrentShift(getActiveStation());
+    private currentCandidates: MusicCandidate[] = [];
+    private currentWorldSnapshotPrompt: string = '';
 
     /**
      * 获取当前演员阵容
@@ -118,20 +135,49 @@ export class WriterAgent {
         duration: number = 120,
         theme?: string,
         userRequest?: string,
-        showType?: ShowType
+        showType?: ShowType,
+        options?: { station?: StationConfig; signal?: AbortSignal }
     ): Promise<ShowTimeline> {
-        // 1. 选择节目类型、配置和演员阵容
-        const selectedShowType = showType || castDirector.randomShowType();
+        const station = options?.station ?? getActiveStation();
+        const shift = getCurrentShift(station);
+        const signal = options?.signal;
+
+        // 1. 选择节目类型、配置和演员阵容（电台 → ShowType 权重 → 常驻 DJ 池选角）
+        const selectedShowType = showType || castDirector.randomShowType(station.allowedShowTypes);
         const config = getShowConfig(selectedShowType);
 
+        this.currentStation = station;
+        this.currentShift = shift;
         this.currentShowType = selectedShowType;
         this.currentShowConfig = config;
         this.activeToolNames = this.getToolsForType(selectedShowType, config);
-        this.currentGenreSuggestions = selectedShowType === 'music' ? getGenreSuggestions(3) : [];
-        this.currentCast = castDirector.selectCast(selectedShowType);
 
-        radioMonitor.updateStatus('WRITER', 'BUSY', `ReAct Loop: ${selectedShowType}`);
-        radioMonitor.log('WRITER', `Starting ReAct loop for ${selectedShowType}`);
+        // 所有含 search_music 的节目都启用曲风轮盘（不再只限 music）
+        const hasMusicTool = this.activeToolNames.includes('search_music');
+        this.currentGenreSuggestions = hasMusicTool
+            ? getGenreSuggestions(3, station.musicProfile)
+            : [];
+        this.currentCandidates = hasMusicTool
+            ? buildCandidatePool(station, shift, { count: 7 })
+            : [];
+        if (hasMusicTool) {
+            computeAndLogDiversityStats(station);
+        }
+
+        this.currentCast = castDirector.selectCast(selectedShowType, {
+            residentPool: shift.residentPool
+        });
+
+        // 拉取实时世界快照（时钟 + 天气 + 实时新闻电讯稿/跨台简报）
+        try {
+            const snapshot = await buildWorldSnapshot(station);
+            this.currentWorldSnapshotPrompt = formatWorldSnapshotForPrompt(station, snapshot);
+        } catch {
+            this.currentWorldSnapshotPrompt = '';
+        }
+
+        radioMonitor.updateStatus('WRITER', 'BUSY', `[${station.frequency}] ReAct: ${selectedShowType}`);
+        radioMonitor.log('WRITER', `Starting ReAct loop for [${station.id}] ${selectedShowType}`);
 
         // 2. 构建 ReAct 系统提示
         const typePrompt = this.buildPromptForType(
@@ -150,11 +196,18 @@ export class WriterAgent {
         let finalTimeline: ShowTimeline | null = null;
 
         for (let loop = 0; loop < MAX_REACT_LOOPS; loop++) {
+            if (signal?.aborted) {
+                radioMonitor.log('WRITER', 'ReAct loop aborted by signal', 'warn');
+                const err = new Error('Writer aborted');
+                err.name = 'AbortError';
+                throw err;
+            }
+
             radioMonitor.log('WRITER', `ReAct loop ${loop + 1}/${MAX_REACT_LOOPS}`);
 
             try {
-                // 调用 AI
-                const response = await this.callReActAI(systemPrompt);
+                // 调用 AI（透传 AbortSignal）
+                const response = await this.callReActAI(systemPrompt, signal);
 
                 // 发布 AI 原始输出
                 radioMonitor.emitThought('output', response);
@@ -278,6 +331,9 @@ export class WriterAgent {
                     }
                 }
             } catch (error) {
+                if ((error as Error).name === 'AbortError' || signal?.aborted) {
+                    throw error;
+                }
                 radioMonitor.log('WRITER', `Loop error: ${error}`, 'error');
                 this.conversationHistory.push({
                     role: 'user',
@@ -292,7 +348,7 @@ export class WriterAgent {
             return this.getDefaultTimeline();
         }
 
-        if (selectedShowType === 'music' && this.currentGenreSuggestions.length > 0) {
+        if (this.currentGenreSuggestions.length > 0) {
             recordUsedGenre(this.currentGenreSuggestions[0]);
         }
 
@@ -301,18 +357,20 @@ export class WriterAgent {
     }
 
     /**
-     * 构建 ReAct 系统提示
+     * 构建 ReAct 系统提示（消除与 buildPromptForType 重复注入）
      */
     private buildReActSystemPrompt(typePrompt: string, showType: ShowType, config: ShowConfig): string {
-        const historyContext = getHistoryContext();
-        const toolsDesc = getToolsDescription(this.activeToolNames);
         const userPreferenceContext = getUserPreferencePromptContext();
+        const station = this.currentStation;
+        const shift = this.currentShift;
 
-        const prohibitedArtists = getProhibitedArtists();
+        const prohibitedArtists = getProhibitedArtists(station.id);
         const shouldShowProhibited = this.activeToolNames.includes('search_music') || this.activeToolNames.includes('check_artist_diversity');
         const prohibitionContext = shouldShowProhibited && prohibitedArtists.length > 0
-            ? `## ⚠️ 禁止使用的歌手（近24小时已使用）\n${prohibitedArtists.map(a => `- ${a}`).join('\n')}\n\n违反该列表会导致节目校验失败。`
+            ? `## ⚠️ 禁止使用的歌手（本电台近期已使用）\n${prohibitedArtists.map(a => `- ${a}`).join('\n')}\n\n违反该列表会导致节目校验失败。`
             : '';
+
+        const candidateSection = formatCandidatePoolForPrompt(station, this.currentCandidates);
 
         const flowSteps = [
             this.activeToolNames.includes('check_duplicate') ? '1) 先调用 check_duplicate 检查主题是否重复。' : '',
@@ -324,21 +382,23 @@ export class WriterAgent {
 
         const memoryContext = globalState.getContextForPrompt();
 
+        const stationIdentity = `## 📻 当前频道身份
+- 频道：**${station.frequency} ${station.name}**（${station.tagline}）
+- 当班档期：${shift.label}
+- 档期基调：${shift.tonePrompt}
+- 期望能量值：${shift.energyRange[0]}-${shift.energyRange[1]}/10
+- 节目类型：${showType}（音乐用途：${config.musicPurpose}）`;
+
         return `${getRadioSetting()}
 
-## 🧩 本期模式
-- 节目类型：${showType}
-- 对话占比建议：${config.talkRatio[0]}%-${config.talkRatio[1]}%
-- 音乐占比建议：${config.musicRatio[0]}%-${config.musicRatio[1]}%
-- 音乐用途：${config.musicPurpose}
+${stationIdentity}
+
+${this.currentWorldSnapshotPrompt}
 
 ${userPreferenceContext}
-${historyContext}
+${candidateSection}
 ${prohibitionContext}
 ${memoryContext ? `\n## 🧠 全局记忆\n${memoryContext}` : ''}
-
-## 🛠️ 可用工具
-${toolsDesc}
 
 ## 工具调用格式
 \`\`\`json
@@ -424,11 +484,12 @@ ${getVoiceListForPrompt()}
             extraSections.push(`## 🧱 环节建议\n${segmentHints}`);
         }
 
-        if (type === 'music' && this.currentGenreSuggestions.length > 0) {
+        if (this.currentGenreSuggestions.length > 0) {
             extraSections.push(getGenrePromptSection(this.currentGenreSuggestions));
         }
 
-        extraSections.push(`## 📐 比例约束\n- Talk 占比建议：${config.talkRatio[0]}%-${config.talkRatio[1]}%\n- Music 占比建议：${config.musicRatio[0]}%-${config.musicRatio[1]}%\n- 音乐用途：${config.musicPurpose}`);
+        const [talkPct, musicPct] = this.currentShift.talkMusicRatio;
+        extraSections.push(`## 📐 比例约束\n- Talk 占比建议：约 ${talkPct}%（参考范围 ${config.talkRatio[0]}%-${config.talkRatio[1]}%）\n- Music 占比建议：约 ${musicPct}%（参考范围 ${config.musicRatio[0]}%-${config.musicRatio[1]}%）\n- 音乐用途：${config.musicPurpose}`);
 
         return buildPromptByType(type, {
             duration,
@@ -445,118 +506,43 @@ ${getVoiceListForPrompt()}
     }
 
     /**
-     * 调用 ReAct AI (支持对话历史 + 指数退避重试)
+     * 调用 ReAct AI (复用统一 AI Provider 适配层 + 指数退避重试)
      */
-    private async callReActAI(systemPrompt: string): Promise<string> {
-        const settings = getSettings();
+    private async callReActAI(systemPrompt: string, signal?: AbortSignal): Promise<string> {
         const MAX_API_RETRIES = 3;
         const BASE_DELAY_MS = 1000;
 
-        // 构建消息
-        const messages = [
+        const messages: ChatMessage[] = [
             { role: 'system', content: systemPrompt },
-            ...this.conversationHistory
+            ...this.conversationHistory.map(m => ({
+                role: (m.role === 'assistant' ? 'assistant' : 'user') as ChatMessage['role'],
+                content: m.content,
+            })),
         ];
 
-        // 如果是首次调用，添加初始用户消息
         if (this.conversationHistory.length === 0) {
             messages.push({ role: 'user', content: '请开始生成节目。' });
         }
 
-        let url: string;
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        let body: unknown;
-
-        if (settings.apiType === 'vertexai') {
-            // Vertex AI 格式
-            const isGcpApiKey = settings.apiKey.startsWith('AIza');
-            url = `https://${settings.gcpLocation}-aiplatform.googleapis.com/v1/projects/${settings.gcpProject}/locations/${settings.gcpLocation}/publishers/google/models/${settings.modelName}:generateContent`;
-
-            if (isGcpApiKey) {
-                url += `?key=${settings.apiKey}`;
-            } else {
-                headers['Authorization'] = `Bearer ${settings.apiKey}`;
-            }
-
-            // Vertex AI 使用 contents 格式（类似 Gemini）
-            const contents = messages.map(m => ({
-                role: m.role === 'assistant' ? 'model' : 'user',
-                parts: [{ text: m.content }]
-            }));
-
-            body = {
-                contents,
-                generationConfig: {
-                    temperature: 0.8,
-                    maxOutputTokens: 8192
-                }
-            };
-        } else if (settings.apiType === 'gemini') {
-            // Gemini 格式
-            const endpoint = settings.endpoint || 'https://generativelanguage.googleapis.com';
-            url = `${this.normalizeEndpoint(endpoint)}/models/${settings.modelName}:generateContent`;
-            headers['x-goog-api-key'] = settings.apiKey;
-
-            // Gemini 使用 contents 格式
-            const contents = messages.map(m => ({
-                role: m.role === 'assistant' ? 'model' : 'user',
-                parts: [{ text: m.content }]
-            }));
-
-            body = {
-                contents,
-                generationConfig: {
-                    temperature: 0.8,
-                    maxOutputTokens: 8192
-                }
-            };
-        } else {
-            // OpenAI 格式
-            const endpoint = settings.endpoint || '';
-            let baseUrl = endpoint.replace(/\/$/, '');
-            if (!baseUrl.endsWith('/v1')) {
-                baseUrl = `${baseUrl}/v1`;
-            }
-            url = `${baseUrl}/chat/completions`;
-            headers['Authorization'] = `Bearer ${settings.apiKey}`;
-            body = {
-                model: settings.modelName,
-                messages: messages.map(m => ({ role: m.role, content: m.content })),
-                temperature: 0.8,
-                max_tokens: 8192
-            };
-        }
-
-        // 指数退避重试
         let lastError: Error | null = null;
         for (let attempt = 0; attempt < MAX_API_RETRIES; attempt++) {
             try {
                 radioMonitor.updateStatus('WRITER', 'BUSY', `Calling AI (attempt ${attempt + 1})...`);
-
-                const response = await fetch('/api/proxy', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ url, method: 'POST', headers, body })
+                return await callChatCompletion({
+                    messages,
+                    temperature: 0.8,
+                    maxOutputTokens: 8192,
+                    signal,
+                    forceProxy: true,
                 });
-
-                if (!response.ok) {
-                    const errorText = await response.text();
-                    throw new Error(`API Error ${response.status}: ${errorText.slice(0, 100)}`);
-                }
-
-                const data = await response.json();
-
-                if (settings.apiType === 'openai') {
-                    return data.choices?.[0]?.message?.content || '';
-                } else {
-                    return data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-                }
             } catch (error) {
                 lastError = error as Error;
+                if (lastError.name === 'AbortError' || signal?.aborted) {
+                    throw lastError;
+                }
                 radioMonitor.log('WRITER', `API call failed (attempt ${attempt + 1}): ${error}`, 'warn');
 
                 if (attempt < MAX_API_RETRIES - 1) {
-                    // 指数退避: 1s, 2s, 4s
                     const delay = BASE_DELAY_MS * Math.pow(2, attempt);
                     radioMonitor.log('WRITER', `Retrying in ${delay}ms...`, 'info');
                     await new Promise(resolve => setTimeout(resolve, delay));
@@ -733,18 +719,6 @@ ${getVoiceListForPrompt()}
                 }
             ]
         };
-    }
-
-    /**
-     * 规范化 endpoint
-     */
-    private normalizeEndpoint(endpoint: string): string {
-        const base = endpoint?.trim() || 'https://generativelanguage.googleapis.com';
-        let url = base.replace(/\/$/, '');
-        if (!url.endsWith('/v1') && !url.endsWith('/v1beta')) {
-            url = `${url}/v1beta`; // 默认使用 v1beta 以支持最新模型
-        }
-        return url;
     }
 }
 

@@ -5,7 +5,7 @@ import { IApiSettings } from '@shared/services/storage-service/settings';
 
 interface PreloadSettingsProps {
     settings: IApiSettings;
-    onSettingChange: (field: keyof IApiSettings, value: number) => void;
+    onSettingChange: (field: keyof IApiSettings, value: string | number) => void;
 }
 
 export default function PreloadSettings({
@@ -36,6 +36,33 @@ export default function PreloadSettings({
                 <p className="text-xs text-neutral-500">
                     数值越大播放越流畅，但消耗更多内存和 API 调用
                 </p>
+            </div>
+
+            {/* 现实世界感知：天气城市 & 自定义新闻源 */}
+            <div className="space-y-3 pt-4 border-t border-neutral-800">
+                <label className="text-sm font-medium text-neutral-300">🌍 现实世界感知（天气与新闻源）</label>
+
+                <div className="space-y-1.5">
+                    <label className="text-xs text-neutral-400">实时天气城市（Open-Meteo 免 Key）</label>
+                    <input
+                        type="text"
+                        value={settings.weatherCity}
+                        onChange={(e) => onSettingChange("weatherCity", e.target.value)}
+                        placeholder="如：上海、北京、Tokyo（留空不播报天气）"
+                        className="w-full px-3 py-2 bg-neutral-800 border border-neutral-700 rounded-xl text-sm text-white placeholder-neutral-500 focus:outline-none focus:border-emerald-500 transition-colors"
+                    />
+                </div>
+
+                <div className="space-y-1.5">
+                    <label className="text-xs text-neutral-400">自定义新闻源 / DailyHotApi / RSSHub（可选）</label>
+                    <input
+                        type="text"
+                        value={settings.customNewsEndpoint}
+                        onChange={(e) => onSettingChange("customNewsEndpoint", e.target.value)}
+                        placeholder="留空默认聚合中新网/IT之家/BBC中文/V2EX/HN"
+                        className="w-full px-3 py-2 bg-neutral-800 border border-neutral-700 rounded-xl text-sm text-white placeholder-neutral-500 focus:outline-none focus:border-emerald-500 transition-colors"
+                    />
+                </div>
             </div>
         </div>
     );

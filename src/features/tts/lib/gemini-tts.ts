@@ -5,14 +5,14 @@
 
 import { getSettings } from '@shared/services/storage-service/settings';
 import { buildVertexUrl, apiFetch } from '@shared/services/ai-service';
-import { TTSRequest, SpeakerId, MoodType } from '@shared/types/radio-core';
+import { TTSRequest, MoodType } from '@shared/types/radio-core';
 import { buildStylePrompt, isStandardSpeaker } from './style-prompt-builder';
 
 // ================== Types ==================
 
 export interface GeminiTtsContext {
-    abortController: AbortController | null;
-    setAbortController: (controller: AbortController | null) => void;
+    createController: () => AbortController;
+    releaseController: (controller: AbortController) => void;
 }
 
 // ================== Single Speaker API ==================
@@ -52,45 +52,52 @@ ${request.text}`;
         }
     };
 
+    const abortController = context.createController();
     let response: Response;
 
-    if (settings.apiType === 'vertexai' && settings.ttsUseVertex) {
-        const isGcpApiKey = settings.apiKey.startsWith('AIza');
-        const apiUrl = buildVertexUrl(
-            settings.gcpProject,
-            settings.gcpLocation,
-            ttsModel,
-            'generateContent'
-        ) + (isGcpApiKey ? `?key=${settings.apiKey}` : '');
+    try {
+        if (settings.apiType === 'vertexai' && settings.ttsUseVertex) {
+            const isGcpApiKey = settings.apiKey.startsWith('AIza');
+            const apiUrl = buildVertexUrl(
+                settings.gcpProject,
+                settings.gcpLocation,
+                ttsModel,
+                'generateContent'
+            ) + (isGcpApiKey ? `?key=${settings.apiKey}` : '');
 
-        const headers: Record<string, string> = {
-            'Content-Type': 'application/json'
-        };
+            const headers: Record<string, string> = {
+                'Content-Type': 'application/json'
+            };
 
-        if (!isGcpApiKey) {
-            headers['Authorization'] = `Bearer ${settings.apiKey}`;
+            if (!isGcpApiKey) {
+                headers['Authorization'] = `Bearer ${settings.apiKey}`;
+            }
+
+            response = await apiFetch(apiUrl, {
+                method: 'POST',
+                headers,
+                body,
+                signal: abortController.signal
+            });
+        } else {
+            const apiUrl = `${normalizedEndpoint}/v1beta/models/${ttsModel}:generateContent?key=${ttsApiKey}`;
+            response = await apiFetch(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body,
+                signal: abortController.signal
+            });
         }
 
-        response = await apiFetch(apiUrl, {
-            method: 'POST',
-            headers,
-            body
-        });
-    } else {
-        const apiUrl = `${normalizedEndpoint}/v1beta/models/${ttsModel}:generateContent?key=${ttsApiKey}`;
-        response = await apiFetch(apiUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body
-        });
-    }
+        if (!response.ok) {
+            const errorText = await response.text();
+            throw new Error(`API Error: ${response.status} - ${errorText}`);
+        }
 
-    if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`API Error: ${response.status} - ${errorText}`);
+        return decodeAudioResponse(await response.json());
+    } finally {
+        context.releaseController(abortController);
     }
-
-    return decodeAudioResponse(await response.json());
 }
 
 // ================== Batch API ==================
@@ -183,51 +190,52 @@ async function executeGeminiTtsRequest(
     settings: ReturnType<typeof getSettings>,
     context: GeminiTtsContext
 ): Promise<ArrayBuffer> {
+    const abortController = context.createController();
     let response: Response;
 
-    if (settings.apiType === 'vertexai' && settings.ttsUseVertex) {
-        const isGcpApiKey = settings.apiKey.startsWith('AIza');
-        const apiUrl = buildVertexUrl(
-            settings.gcpProject,
-            settings.gcpLocation,
-            ttsModel,
-            'generateContent'
-        ) + (isGcpApiKey ? `?key=${settings.apiKey}` : '');
+    try {
+        if (settings.apiType === 'vertexai' && settings.ttsUseVertex) {
+            const isGcpApiKey = settings.apiKey.startsWith('AIza');
+            const apiUrl = buildVertexUrl(
+                settings.gcpProject,
+                settings.gcpLocation,
+                ttsModel,
+                'generateContent'
+            ) + (isGcpApiKey ? `?key=${settings.apiKey}` : '');
 
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (!isGcpApiKey) {
-            headers['Authorization'] = `Bearer ${settings.apiKey}`;
+            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+            if (!isGcpApiKey) {
+                headers['Authorization'] = `Bearer ${settings.apiKey}`;
+            }
+
+            response = await apiFetch(apiUrl, {
+                method: 'POST',
+                headers,
+                body,
+                signal: abortController.signal
+            });
+        } else {
+            const baseEndpoint = settings.ttsEndpoint?.trim() || 'https://generativelanguage.googleapis.com';
+            const normalizedEndpoint = baseEndpoint.replace(/\/$/, '');
+            const apiUrl = `${normalizedEndpoint}/v1beta/models/${ttsModel}:generateContent?key=${ttsApiKey}`;
+
+            response = await apiFetch(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body,
+                signal: abortController.signal
+            });
         }
 
-        const abortController = new AbortController();
-        context.setAbortController(abortController);
-        response = await apiFetch(apiUrl, {
-            method: 'POST',
-            headers,
-            body,
-            signal: abortController.signal
-        });
-    } else {
-        const baseEndpoint = settings.ttsEndpoint?.trim() || 'https://generativelanguage.googleapis.com';
-        const normalizedEndpoint = baseEndpoint.replace(/\/$/, '');
-        const apiUrl = `${normalizedEndpoint}/v1beta/models/${ttsModel}:generateContent?key=${ttsApiKey}`;
+        if (!response.ok) {
+            const errorText = await response.text();
+            throw new Error(`Batched TTS Error: ${response.status} - ${errorText.slice(0, 300)}`);
+        }
 
-        const abortController = new AbortController();
-        context.setAbortController(abortController);
-        response = await apiFetch(apiUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body,
-            signal: abortController.signal
-        });
+        return decodeAudioResponse(await response.json());
+    } finally {
+        context.releaseController(abortController);
     }
-
-    if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`Batched TTS Error: ${response.status} - ${errorText.slice(0, 300)}`);
-    }
-
-    return decodeAudioResponse(await response.json());
 }
 
 /**

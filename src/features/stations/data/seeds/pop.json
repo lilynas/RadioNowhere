@@ -1,0 +1,59 @@
+{
+  "stationId": "pop",
+  "seedBuckets": {
+    "Japanese City Pop": [
+      "Tatsuro Yamashita",
+      "Mariya Takeuchi",
+      "Miki Matsubara",
+      "Anri",
+      "Toshiki Kadomatsu",
+      "Taeko Onuki",
+      "Junko Ohashi"
+    ],
+    "80s Synthpop & New Wave": [
+      "a-ha",
+      "Tears for Fears",
+      "Depeche Mode",
+      "Pet Shop Boys",
+      "Duran Duran",
+      "New Order",
+      "Eurythmics"
+    ],
+    "Funk & Disco": [
+      "Earth, Wind & Fire",
+      "Chic",
+      "Bee Gees",
+      "Kool & The Gang",
+      "Jamiroquai",
+      "Daft Punk",
+      "Parcels"
+    ],
+    "Mandopop & Cantopop Classics": [
+      "王菲",
+      "张国荣",
+      "林忆莲",
+      "陶喆",
+      "方大同",
+      "陈百强",
+      "梅艳芳"
+    ],
+    "Indie & Dream Pop": [
+      "Phoenix",
+      "Two Door Cinema Club",
+      "Men I Trust",
+      "The 1975",
+      "Sunset Rollercoaster",
+      "Tame Impala",
+      "MGMT"
+    ],
+    "Modern Pop & Dance": [
+      "Dua Lipa",
+      "Bruno Mars",
+      "Carly Rae Jepsen",
+      "Kylie Minogue",
+      "Robyn",
+      "Pharrell Williams",
+      "SZA"
+    ]
+  }
+}

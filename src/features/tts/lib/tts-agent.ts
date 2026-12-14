@@ -1,8 +1,6 @@
 /**
  * TTS Agent - 语音合成代理
  * 管理语音生成队列，自动重试失败请求
- * 
- * 重构版本：使用模块化拆分
  */
 
 import { getSettings } from '@shared/services/storage-service/settings';
@@ -14,59 +12,88 @@ import {
     MoodType
 } from '@shared/types/radio-core';
 import { radioMonitor } from '@shared/services/monitor-service';
+import { LruCache } from '@shared/utils/lru-cache';
 
 // ================== 导入模块 ==================
 import { buildStylePrompt, isStandardSpeaker } from './style-prompt-builder';
 import * as GeminiTts from './gemini-tts';
 import * as MicrosoftTts from './microsoft-tts';
-import { Cast, CastMember } from '@features/content/lib/cast-system';
+import * as OpenAiTts from './openai-tts';
+import * as FishTts from './fish-tts';
+import { Cast } from '@features/content/lib/cast-system';
 
 // ================== Constants ==================
 
 const MAX_RETRIES = 3;
 const RETRY_DELAY_MS = 1000;
 const MAX_CONCURRENT = 5;
+const TTS_CACHE_MAX = 30;
 
 // ================== Re-export buildStylePrompt ==================
 export { buildStylePrompt } from './style-prompt-builder';
 
+function createAbortError(): Error {
+    const err = new Error('Request aborted');
+    err.name = 'AbortError';
+    return err;
+}
+
 // ================== TTS Agent Class ==================
 
 export class TTSAgent {
-    private queue: TTSRequest[] = [];
-    private cache: Map<string, ArrayBuffer> = new Map();
+    private cache: LruCache<string, ArrayBuffer>;
     private activeCast: Cast | null = null;
     private activeRequests = 0;
-    private waitingQueue: Array<() => void> = [];
-    private abortController: AbortController | null = null;
+    private waitingQueue: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+    private controllers = new Set<AbortController>();
     private isAborted = false;
 
+    constructor(cacheLimit: number = TTS_CACHE_MAX) {
+        this.cache = new LruCache<string, ArrayBuffer>(cacheLimit);
+    }
+
     // ================== Context for modules ==================
-    private ttsContext: GeminiTts.GeminiTtsContext & MicrosoftTts.MicrosoftTtsContext = {
-        abortController: null,
-        setAbortController: (controller) => {
-            this.abortController = controller;
+    private ttsContext: GeminiTts.GeminiTtsContext & MicrosoftTts.MicrosoftTtsContext & OpenAiTts.OpenAiTtsContext & FishTts.FishTtsContext = {
+        createController: () => {
+            const controller = new AbortController();
+            if (this.isAborted) {
+                controller.abort();
+            } else {
+                this.controllers.add(controller);
+            }
+            return controller;
+        },
+        releaseController: (controller) => {
+            this.controllers.delete(controller);
         }
     };
 
     // ================== Concurrency Control ==================
 
     private async acquireSlot(): Promise<void> {
+        if (this.isAborted) {
+            throw createAbortError();
+        }
         if (this.activeRequests < MAX_CONCURRENT) {
             this.activeRequests++;
             return;
         }
-        await new Promise<void>(resolve => {
-            this.waitingQueue.push(resolve);
+        await new Promise<void>((resolve, reject) => {
+            this.waitingQueue.push({ resolve, reject });
         });
+        if (this.isAborted) {
+            throw createAbortError();
+        }
         this.activeRequests++;
     }
 
     private releaseSlot(): void {
-        this.activeRequests--;
-        if (this.waitingQueue.length > 0 && this.activeRequests < MAX_CONCURRENT) {
+        if (this.activeRequests > 0) {
+            this.activeRequests--;
+        }
+        if (!this.isAborted && this.waitingQueue.length > 0 && this.activeRequests < MAX_CONCURRENT) {
             const next = this.waitingQueue.shift();
-            next?.();
+            next?.resolve();
         }
     }
 
@@ -81,18 +108,27 @@ export class TTSAgent {
 
     abort(): void {
         this.isAborted = true;
-        this.queue = [];
-        this.waitingQueue = [];
-        if (this.abortController) {
-            this.abortController.abort();
-            this.abortController = null;
+
+        // 1. 中止所有在途请求
+        for (const controller of this.controllers) {
+            controller.abort();
         }
+        this.controllers.clear();
+
+        // 2. 唤醒所有排队等待槽位的调用方，防止永久挂起
+        const abortError = createAbortError();
+        const waiters = this.waitingQueue;
+        this.waitingQueue = [];
+        for (const waiter of waiters) {
+            waiter.reject(abortError);
+        }
+
         radioMonitor.log('TTS', 'All TTS requests aborted', 'warn');
     }
 
     reset(): void {
         this.isAborted = false;
-        this.abortController = null;
+        this.controllers.clear();
         radioMonitor.log('TTS', 'TTS Agent reset', 'info');
     }
 
@@ -133,15 +169,15 @@ export class TTSAgent {
     async addToQueue(request: TTSRequest): Promise<TTSResult> {
         // 检查缓存
         const cacheKey = this.getCacheKey(request);
-        if (this.cache.has(cacheKey)) {
+        const cached = this.cache.get(cacheKey);
+        if (cached) {
             return {
                 id: request.id,
                 success: true,
-                audioData: this.cache.get(cacheKey)
+                audioData: cached
             };
         }
 
-        this.queue.push(request);
         return this.processRequest(request);
     }
 
@@ -205,8 +241,10 @@ export class TTSAgent {
         const uniqueSpeakers = speakerMap.size;
         radioMonitor.log('TTS', `Batched TTS: ${scripts.length} lines, ${uniqueSpeakers} speaker(s)`, 'info');
 
+        let acquired = false;
         try {
             await this.acquireSlot();
+            acquired = true;
 
             let audioData: ArrayBuffer;
             if (uniqueSpeakers === 1) {
@@ -222,6 +260,9 @@ export class TTSAgent {
                 audioData
             };
         } catch (error) {
+            if ((error as Error).name === 'AbortError') {
+                return { id: `batch-abort-${Date.now()}`, success: false, error: 'Request aborted' };
+            }
             radioMonitor.log('TTS', `Batched TTS error: ${error}`, 'error');
             return {
                 id: `batch-error-${Date.now()}`,
@@ -229,7 +270,9 @@ export class TTSAgent {
                 error: String(error)
             };
         } finally {
-            this.releaseSlot();
+            if (acquired) {
+                this.releaseSlot();
+            }
         }
     }
 
@@ -240,58 +283,85 @@ export class TTSAgent {
             return { id: request.id, success: false, error: 'Request aborted' };
         }
 
-        await this.acquireSlot();
-
-        let lastError: Error | null = null;
-        for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            if (this.isAborted) {
-                this.releaseSlot();
+        try {
+            await this.acquireSlot();
+        } catch (error) {
+            if ((error as Error).name === 'AbortError') {
                 return { id: request.id, success: false, error: 'Request aborted' };
             }
-
-            try {
-                radioMonitor.updateStatus('TTS', 'BUSY', `Attempt ${attempt + 1}: ${request.text.slice(0, 20)}...`);
-                const audioData = await this.callTTSApi(request);
-
-                // 缓存结果
-                const cacheKey = this.getCacheKey(request);
-                this.cache.set(cacheKey, audioData);
-
-                this.releaseSlot();
-                radioMonitor.updateStatus('TTS', 'READY', 'Generation complete');
-
-                return {
-                    id: request.id,
-                    success: true,
-                    audioData
-                };
-            } catch (error) {
-                lastError = error as Error;
-                if ((error as Error).name === 'AbortError') {
-                    this.releaseSlot();
-                    return { id: request.id, success: false, error: 'Request aborted' };
-                }
-                radioMonitor.log('TTS', `Attempt ${attempt + 1} failed: ${error}`, 'warn');
-                if (attempt < MAX_RETRIES - 1) {
-                    await this.delay(RETRY_DELAY_MS * (attempt + 1));
-                }
-            }
+            throw error;
         }
 
-        this.releaseSlot();
-        radioMonitor.updateStatus('TTS', 'ERROR', `Failed after ${MAX_RETRIES} attempts`);
-        return {
-            id: request.id,
-            success: false,
-            error: lastError?.message || 'Max retries exceeded'
-        };
+        let lastError: Error | null = null;
+        try {
+            for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+                if (this.isAborted) {
+                    return { id: request.id, success: false, error: 'Request aborted' };
+                }
+
+                try {
+                    radioMonitor.updateStatus('TTS', 'BUSY', `Attempt ${attempt + 1}: ${request.text.slice(0, 20)}...`);
+                    const audioData = await this.callTTSApi(request);
+
+                    // 缓存结果（LRU）
+                    const cacheKey = this.getCacheKey(request);
+                    this.cache.set(cacheKey, audioData);
+
+                    radioMonitor.updateStatus('TTS', 'READY', 'Generation complete');
+
+                    return {
+                        id: request.id,
+                        success: true,
+                        audioData
+                    };
+                } catch (error) {
+                    lastError = error as Error;
+                    if ((error as Error).name === 'AbortError' || this.isAborted) {
+                        return { id: request.id, success: false, error: 'Request aborted' };
+                    }
+                    radioMonitor.log('TTS', `Attempt ${attempt + 1} failed: ${error}`, 'warn');
+                    if (attempt < MAX_RETRIES - 1) {
+                        await this.delay(RETRY_DELAY_MS * (attempt + 1));
+                    }
+                }
+            }
+
+            radioMonitor.updateStatus('TTS', 'ERROR', `Failed after ${MAX_RETRIES} attempts`);
+            return {
+                id: request.id,
+                success: false,
+                error: lastError?.message || 'Max retries exceeded'
+            };
+        } finally {
+            this.releaseSlot();
+        }
     }
 
     private async callTTSApi(request: TTSRequest): Promise<ArrayBuffer> {
         const settings = getSettings();
 
+        if (settings.ttsProvider === 'fish') {
+            return FishTts.callFishTTSApi(request.text, request.voiceName, this.ttsContext);
+        }
+
+        if (settings.ttsProvider === 'openai') {
+            return OpenAiTts.callOpenAiTTSApi(request.text, request.voiceName, this.ttsContext);
+        }
+
         if (settings.ttsProvider === 'microsoft') {
-            return MicrosoftTts.callMicrosoftTTSApi(request.text, request.voiceName, this.ttsContext);
+            try {
+                return await MicrosoftTts.callMicrosoftTTSApi(request.text, request.voiceName, this.ttsContext);
+            } catch (error) {
+                const err = error as Error;
+                // 若是鉴权错误且已配置 Gemini Key，自动降级到 Gemini TTS
+                const canFallbackToGemini = Boolean(settings.ttsApiKey || settings.apiKey);
+                const isAuthOrConfigErr = err.message.includes('401') || err.message.includes('403');
+                if (err.name !== 'AbortError' && isAuthOrConfigErr && canFallbackToGemini) {
+                    radioMonitor.log('TTS', `Microsoft TTS failed (${err.message}), falling back to Gemini TTS`, 'warn');
+                    return GeminiTts.callGeminiTTSApi(request, this.ttsContext);
+                }
+                throw error;
+            }
         }
 
         return GeminiTts.callGeminiTTSApi(request, this.ttsContext);
@@ -312,9 +382,10 @@ export class TTSAgent {
         radioMonitor.log('TTS', 'Cache cleared', 'info');
     }
 
-    getQueueStatus(): { pending: number; cacheSize: number } {
+    getQueueStatus(): { active: number; pending: number; cacheSize: number } {
         return {
-            pending: this.queue.length,
+            active: this.activeRequests,
+            pending: this.waitingQueue.length,
             cacheSize: this.cache.size
         };
     }

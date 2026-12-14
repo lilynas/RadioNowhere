@@ -1,28 +1,27 @@
-import { getSettings, isConfigured, ApiType } from "@shared/services/storage-service/settings";
-import { WORLD_BIBLE, IShowSegment } from "@features/content/lib/world-context";
+import { getSettings, isConfigured, ApiType, IApiSettings } from "@shared/services/storage-service/settings";
 import { radioMonitor } from "@shared/services/monitor-service";
 
-// ================== Interfaces ==================
+// ================== Types ==================
 
-interface ChatMessage {
+export interface ChatMessage {
     role: "system" | "user" | "assistant";
     content: string;
 }
 
-interface OpenAIResponse {
-    choices: Array<{
-        message: {
-            content: string;
-        };
-    }>;
+export interface ChatCompletionOptions {
+    messages: ChatMessage[];
+    temperature?: number;
+    maxOutputTokens?: number;
+    signal?: AbortSignal;
+    /** 强制走 /api/proxy（例如长对话多轮 ReAct） */
+    forceProxy?: boolean;
 }
 
-interface GeminiResponse {
-    candidates: Array<{
-        content: {
-            parts: Array<{ text: string }>;
-        };
-    }>;
+export interface BuiltProviderRequest {
+    url: string;
+    headers: Record<string, string>;
+    body: Record<string, unknown>;
+    apiType: ApiType;
 }
 
 // ================== Helper Functions ==================
@@ -30,21 +29,19 @@ interface GeminiResponse {
 /**
  * 规范化 API endpoint
  */
-function normalizeEndpoint(endpoint: string, apiType: ApiType): string {
-    let url = endpoint.replace(/\/$/, '');
+export function normalizeEndpoint(endpoint: string, apiType: ApiType): string {
+    let url = (endpoint || '').trim().replace(/\/$/, '');
 
     if (apiType === 'openai') {
-        if (!url.endsWith('/v1')) {
+        if (url && !url.endsWith('/v1')) {
             url = `${url}/v1`;
         }
     } else if (apiType === 'gemini') {
-        // Gemini: ensure ends with /v1 or /v1beta
+        if (!url) url = 'https://generativelanguage.googleapis.com';
         if (!url.endsWith('/v1') && !url.endsWith('/v1beta')) {
             url = `${url}/v1beta`;
         }
-    }
-    // vertexai 不需要处理，URL 由 buildVertexUrl 生成
-    if (apiType === 'vertexai') {
+    } else if (apiType === 'vertexai') {
         return '';
     }
 
@@ -55,10 +52,99 @@ function normalizeEndpoint(endpoint: string, apiType: ApiType): string {
  * 构建 Vertex AI URL
  */
 export function buildVertexUrl(project: string, location: string, model: string, task: string): string {
-    // 允许用户输入完整模型名或简写
     const modelFull = model.includes('/') ? model : `models/${model}`;
     const taskMethod = task.startsWith(':') ? task : `:${task}`;
     return `https://${location}-aiplatform.googleapis.com/v1/projects/${project}/locations/${location}/publishers/google/${modelFull}${taskMethod}`;
+}
+
+/**
+ * 统一构建 OpenAI / Gemini / Vertex AI 请求（消除全库重复 4 处的分支逻辑）
+ * 对 Gemini/Vertex AI 自动提取 system 消息至 systemInstruction，避免连续两个 user 角色
+ */
+export function buildChatRequest(
+    settings: Pick<IApiSettings, 'apiType' | 'endpoint' | 'apiKey' | 'modelName' | 'gcpProject' | 'gcpLocation'>,
+    options: Pick<ChatCompletionOptions, 'messages' | 'temperature' | 'maxOutputTokens'>
+): BuiltProviderRequest {
+    const temperature = options.temperature ?? 0.7;
+    const maxOutputTokens = options.maxOutputTokens ?? 2048;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+
+    if (settings.apiType === 'openai') {
+        const baseUrl = normalizeEndpoint(settings.endpoint, 'openai');
+        headers['Authorization'] = `Bearer ${settings.apiKey}`;
+        return {
+            url: `${baseUrl}/chat/completions`,
+            headers,
+            body: {
+                model: settings.modelName,
+                messages: options.messages.map(m => ({ role: m.role, content: m.content })),
+                temperature,
+                max_tokens: maxOutputTokens,
+            },
+            apiType: 'openai',
+        };
+    }
+
+    // Gemini & Vertex AI 共用 contents + systemInstruction 结构
+    const systemTexts = options.messages
+        .filter(m => m.role === 'system')
+        .map(m => m.content)
+        .filter(Boolean);
+    const nonSystem = options.messages.filter(m => m.role !== 'system');
+    const contents = (nonSystem.length > 0 ? nonSystem : [{ role: 'user' as const, content: '请开始。' }])
+        .map(m => ({
+            role: m.role === 'assistant' ? 'model' : 'user',
+            parts: [{ text: m.content }],
+        }));
+
+    const body: Record<string, unknown> = {
+        contents,
+        generationConfig: { temperature, maxOutputTokens },
+    };
+    if (systemTexts.length > 0) {
+        body.systemInstruction = {
+            parts: [{ text: systemTexts.join('\n\n') }],
+        };
+    }
+
+    if (settings.apiType === 'vertexai') {
+        const isGcpApiKey = settings.apiKey.startsWith('AIza');
+        let url = buildVertexUrl(
+            settings.gcpProject,
+            settings.gcpLocation,
+            settings.modelName,
+            'generateContent'
+        );
+        if (isGcpApiKey) {
+            url += `?key=${settings.apiKey}`;
+        } else {
+            headers['Authorization'] = `Bearer ${settings.apiKey}`;
+        }
+        return { url, headers, body, apiType: 'vertexai' };
+    }
+
+    const baseUrl = normalizeEndpoint(settings.endpoint || 'https://generativelanguage.googleapis.com', 'gemini');
+    headers['x-goog-api-key'] = settings.apiKey;
+    return {
+        url: `${baseUrl}/models/${settings.modelName}:generateContent`,
+        headers,
+        body,
+        apiType: 'gemini',
+    };
+}
+
+/**
+ * 解析统一聊天响应文本
+ */
+export function extractChatText(data: unknown, apiType: ApiType): string | null {
+    const obj = data as {
+        choices?: Array<{ message?: { content?: string } }>;
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    if (apiType === 'openai') {
+        return obj?.choices?.[0]?.message?.content ?? null;
+    }
+    return obj?.candidates?.[0]?.content?.parts?.[0]?.text ?? null;
 }
 
 /**
@@ -66,9 +152,12 @@ export function buildVertexUrl(project: string, location: string, model: string,
  */
 function getServiceFromUrl(url: string): 'AI' | 'TTS' | 'Music' | 'Lyrics' | 'Proxy' {
     const lowerUrl = url.toLowerCase();
-    if (lowerUrl.includes('generatecontent')) {
+    if (lowerUrl.includes('generatecontent') || lowerUrl.includes('chat/completions')) {
         if (lowerUrl.includes('tts') || lowerUrl.includes('speech')) return 'TTS';
         return 'AI';
+    }
+    if (lowerUrl.includes('/audio/speech') || lowerUrl.includes('/api/synthesis') || lowerUrl.includes('/v1/tts')) {
+        return 'TTS';
     }
     if (lowerUrl.includes('music-api') || lowerUrl.includes('gdstudio')) {
         if (lowerUrl.includes('lyric')) return 'Lyrics';
@@ -77,11 +166,9 @@ function getServiceFromUrl(url: string): 'AI' | 'TTS' | 'Music' | 'Lyrics' | 'Pr
     return 'Proxy';
 }
 
-/**
- * 从 URL 提取简短动作描述
- */
 function getActionFromUrl(url: string): string {
-    if (url.includes('generateContent')) return 'Generate Content';
+    if (url.includes('generateContent') || url.includes('chat/completions')) return 'Generate Content';
+    if (url.includes('/audio/speech') || url.includes('/api/synthesis') || url.includes('/v1/tts')) return 'Synthesize Speech';
     if (url.includes('search')) return 'Search Music';
     if (url.includes('types=url')) return 'Get Music URL';
     if (url.includes('types=lyric')) return 'Fetch Lyrics';
@@ -111,19 +198,15 @@ export async function apiFetch(
     const callId = radioMonitor.startApiCall(service, action);
 
     try {
-        // 尝试直接调用
         const response = await fetch(url, fetchOptions);
         radioMonitor.endApiCall(callId, response.ok, response.ok ? undefined : `${response.status}`);
         return response;
     } catch (directError) {
-        // 如果是中止信号导致的错误，直接抛出
         if (options.signal?.aborted) {
             radioMonitor.endApiCall(callId, false, 'aborted');
             throw directError;
         }
 
-        console.log("Direct fetch failed, trying proxy...", directError);
-        // fallback 到代理
         try {
             const response = await fetch('/api/proxy', {
                 method: 'POST',
@@ -138,251 +221,72 @@ export async function apiFetch(
             });
             radioMonitor.endApiCall(callId, response.ok, 'via proxy');
             return response;
-        } catch (proxyError) {
-            console.error("Proxy also failed:", proxyError);
+        } catch {
             radioMonitor.endApiCall(callId, false, 'failed');
-            throw directError; // 抛出原始错误
+            throw directError;
         }
     }
 }
 
-// ================== Unified AI Call Helper ==================
+// ================== Unified AI Call Helpers ==================
 
 export interface GenerativeAIOptions {
     prompt: string;
     temperature?: number;
     maxOutputTokens?: number;
+    signal?: AbortSignal;
 }
 
 /**
- * 统一的 AI 调用辅助函数
- * 自动处理 OpenAI / Gemini / Vertex AI 三种格式
+ * 统一多轮聊天调用（供 WriterAgent ReAct 与 callGenerativeAI 复用）
  */
-export async function callGenerativeAI(options: GenerativeAIOptions): Promise<string | null> {
+export async function callChatCompletion(options: ChatCompletionOptions): Promise<string> {
     const settings = getSettings();
-    const { prompt, temperature = 0.7, maxOutputTokens = 2048 } = options;
+    const built = buildChatRequest(settings, options);
 
-    let url: string;
-    let body: unknown;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const response = options.forceProxy
+        ? await fetch('/api/proxy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                url: built.url,
+                method: 'POST',
+                headers: built.headers,
+                body: built.body,
+            }),
+            signal: options.signal,
+        })
+        : await apiFetch(built.url, {
+            method: 'POST',
+            headers: built.headers,
+            body: built.body,
+            signal: options.signal,
+        });
 
-    if (settings.apiType === 'vertexai') {
-        // Vertex AI 格式
-        const isGcpApiKey = settings.apiKey.startsWith('AIza');
-        url = buildVertexUrl(
-            settings.gcpProject,
-            settings.gcpLocation,
-            settings.modelName,
-            'generateContent'
-        );
-
-        if (isGcpApiKey) {
-            url += `?key=${settings.apiKey}`;
-        } else {
-            headers['Authorization'] = `Bearer ${settings.apiKey}`;
-        }
-
-        body = {
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: { temperature, maxOutputTokens }
-        };
-    } else if (settings.apiType === 'gemini') {
-        // Gemini 格式
-        const endpoint = settings.endpoint || 'https://generativelanguage.googleapis.com';
-        const baseUrl = normalizeEndpoint(endpoint, 'gemini');
-        url = `${baseUrl}/models/${settings.modelName}:generateContent`;
-        headers['x-goog-api-key'] = settings.apiKey;
-        body = {
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { temperature, maxOutputTokens }
-        };
-    } else {
-        // OpenAI 格式
-        const endpoint = settings.endpoint || '';
-        const baseUrl = normalizeEndpoint(endpoint, 'openai');
-        url = `${baseUrl}/chat/completions`;
-        headers['Authorization'] = `Bearer ${settings.apiKey}`;
-        body = {
-            model: settings.modelName,
-            messages: [{ role: 'user', content: prompt }],
-            temperature,
-            max_tokens: maxOutputTokens
-        };
+    if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`API Error ${response.status}: ${errorText.slice(0, 150)}`);
     }
 
+    const data = await response.json();
+    return extractChatText(data, built.apiType) || '';
+}
+
+/**
+ * 单轮文本生成便捷接口
+ */
+export async function callGenerativeAI(options: GenerativeAIOptions): Promise<string | null> {
     try {
-        const response = await apiFetch(url, { method: 'POST', headers, body });
-
-        if (!response.ok) {
-            console.error(`AI API Error: ${response.status}`);
-            return null;
-        }
-
-        const data = await response.json();
-
-        // 根据 API 类型解析响应
-        if (settings.apiType === 'openai') {
-            return data.choices?.[0]?.message?.content || null;
-        } else {
-            return data.candidates?.[0]?.content?.parts?.[0]?.text || null;
-        }
+        const text = await callChatCompletion({
+            messages: [{ role: 'user', content: options.prompt }],
+            temperature: options.temperature ?? 0.7,
+            maxOutputTokens: options.maxOutputTokens ?? 2048,
+            signal: options.signal,
+        });
+        return text || null;
     } catch (error) {
         console.error('callGenerativeAI error:', error);
         return null;
-    }
-}
-
-
-// ================== Main Functions ==================
-
-/**
- * Generate content using OpenAI or Gemini API
- */
-export async function generateSegment(historyLines: string[]): Promise<IShowSegment> {
-    if (!isConfigured()) {
-        return {
-            type: "host_talk",
-            content: "System Error: Neural Link Severed. (No API Configured - Check Settings)"
-        };
-    }
-
-    const settings = getSettings();
-    // 使用默认 Gemini endpoint 如果未设置
-    const endpoint = settings.endpoint ||
-        (settings.apiType === 'gemini' ? 'https://generativelanguage.googleapis.com' : '');
-    const baseUrl = normalizeEndpoint(endpoint, settings.apiType);
-
-    const history = historyLines.join("\n");
-    const prompt = `
-${WORLD_BIBLE}
-
-HISTORY OF BROADCAST:
-${history}
-
-TASK:
-Generate the next short segment for the radio broadcast.
-Choose ONE of these types:
-
-1. 'host_talk': Casual conversation from the host (max 30 words). Share thoughts, comment on the city, interact with listeners.
-
-2. 'news': Breaking news flash about the fictional world (max 20 words). Keep it dramatic and dystopian.
-
-3. 'music_intro': Introduce the next song (max 25 words). You MUST include "music_keyword" - a real song name and/or artist to search for. Choose music that fits the late-night, melancholic, smooth vibe. Can be any genre: electronic, lo-fi, jazz, ambient, post-rock, or classic songs.
-
-OUTPUT FORMAT (strict JSON only):
-{
-  "type": "host_talk" | "news" | "music_intro",
-  "content": "your speech text here...",
-  "music_keyword": "song name or artist name"  // ONLY for music_intro type
-}
-
-IMPORTANT:
-- For music_intro, the music_keyword should be a REAL song or artist name that can be found on music platforms
-- Vary the segment types - don't repeat the same type consecutively
-- Keep the dystopian radio host persona
-`;
-
-    try {
-        let responseText: string;
-
-        if (settings.apiType === 'vertexai') {
-            // Vertex AI format
-            const isGcpApiKey = settings.apiKey.startsWith('AIza');
-            const url = buildVertexUrl(
-                settings.gcpProject,
-                settings.gcpLocation,
-                settings.modelName,
-                'generateContent'
-            ) + (isGcpApiKey ? `?key=${settings.apiKey}` : '');
-
-            const headers: Record<string, string> = {
-                "Content-Type": "application/json",
-            };
-
-            if (!isGcpApiKey) {
-                headers["Authorization"] = `Bearer ${settings.apiKey}`;
-            }
-
-            const response = await apiFetch(url, {
-                method: "POST",
-                headers,
-                body: {
-                    contents: [{ role: "user", parts: [{ text: prompt }] }],
-                    generationConfig: {
-                        temperature: 0.8,
-                        maxOutputTokens: 300,
-                    }
-                }
-            });
-
-            if (!response.ok) {
-                const errorText = await response.text();
-                console.error("Vertex AI API Error:", response.status, errorText);
-                return { type: "host_talk", content: "Signal interference detected..." };
-            }
-
-            const data: GeminiResponse = await response.json();
-            responseText = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
-        } else if (settings.apiType === 'gemini') {
-            // Gemini native format
-            const response = await apiFetch(
-                `${baseUrl}/models/${settings.modelName}:generateContent`,
-                {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json",
-                        "x-goog-api-key": settings.apiKey,
-                    },
-                    body: {
-                        contents: [{ parts: [{ text: prompt }] }],
-                        generationConfig: {
-                            temperature: 0.8,
-                            maxOutputTokens: 300,
-                        }
-                    }
-                }
-            );
-
-            if (!response.ok) {
-                const errorText = await response.text();
-                console.error("Gemini API Error:", response.status, errorText);
-                return { type: "host_talk", content: "Signal interference detected..." };
-            }
-
-            const data: GeminiResponse = await response.json();
-            responseText = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
-        } else {
-            // OpenAI format
-            const response = await apiFetch(`${baseUrl}/chat/completions`, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "Authorization": `Bearer ${settings.apiKey}`,
-                },
-                body: {
-                    model: settings.modelName,
-                    messages: [{ role: "user", content: prompt }] as ChatMessage[],
-                    temperature: 0.8,
-                    max_tokens: 300,
-                }
-            });
-
-            if (!response.ok) {
-                const errorText = await response.text();
-                console.error("OpenAI API Error:", response.status, errorText);
-                return { type: "host_talk", content: "Signal interference detected..." };
-            }
-
-            const data: OpenAIResponse = await response.json();
-            responseText = data.choices?.[0]?.message?.content || "";
-        }
-
-        // Parse JSON from response (handle markdown code blocks)
-        const text = responseText.replace(/```json/g, "").replace(/```/g, "").trim();
-        return JSON.parse(text) as IShowSegment;
-    } catch (error) {
-        console.error("AI Generation Error:", error);
-        return { type: "host_talk", content: "Static interference..." };
     }
 }
 
@@ -395,90 +299,29 @@ export async function testConnection(): Promise<{ success: boolean; message: str
     }
 
     const settings = getSettings();
-    // 使用默认 Gemini endpoint 如果未设置
-    const endpoint = settings.endpoint ||
-        (settings.apiType === 'gemini' ? 'https://generativelanguage.googleapis.com' : '');
-    const baseUrl = normalizeEndpoint(endpoint, settings.apiType);
+    const built = buildChatRequest(settings, {
+        messages: [{ role: 'user', content: 'Hi' }],
+        maxOutputTokens: 5,
+    });
 
     try {
-        if (settings.apiType === 'vertexai') {
-            // Vertex AI test
-            const isGcpApiKey = settings.apiKey.startsWith('AIza');
-            const url = buildVertexUrl(
-                settings.gcpProject,
-                settings.gcpLocation,
-                settings.modelName,
-                'generateContent'
-            ) + (isGcpApiKey ? `?key=${settings.apiKey}` : '');
+        const response = await apiFetch(built.url, {
+            method: 'POST',
+            headers: built.headers,
+            body: built.body,
+        });
 
-            const headers: Record<string, string> = {
-                "Content-Type": "application/json",
-            };
-
-            if (!isGcpApiKey) {
-                headers["Authorization"] = `Bearer ${settings.apiKey}`;
-            }
-
-            const response = await apiFetch(url, {
-                method: "POST",
-                headers,
-                body: {
-                    contents: [{ role: "user", parts: [{ text: "Hi" }] }],
-                    generationConfig: { maxOutputTokens: 5 }
-                }
-            });
-
-            if (response.ok) {
-                return { success: true, message: "✅ Vertex AI connection successful!" };
-            } else {
-                const errorText = await response.text();
-                return { success: false, message: `Error: ${response.status} - ${errorText.slice(0, 100)}` };
-            }
-        } else if (settings.apiType === 'gemini') {
-            // Gemini test
-            const response = await apiFetch(
-                `${baseUrl}/models/${settings.modelName}:generateContent`,
-                {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json",
-                        "x-goog-api-key": settings.apiKey,
-                    },
-                    body: {
-                        contents: [{ parts: [{ text: "Hi" }] }],
-                        generationConfig: { maxOutputTokens: 5 }
-                    }
-                }
-            );
-
-            if (response.ok) {
-                return { success: true, message: "✅ Gemini connection successful!" };
-            } else {
-                const errorText = await response.text();
-                return { success: false, message: `Error: ${response.status} - ${errorText.slice(0, 100)}` };
-            }
-        } else {
-            // OpenAI test
-            const response = await apiFetch(`${baseUrl}/chat/completions`, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "Authorization": `Bearer ${settings.apiKey}`,
-                },
-                body: {
-                    model: settings.modelName,
-                    messages: [{ role: "user", content: "Hi" }],
-                    max_tokens: 5,
-                }
-            });
-
-            if (response.ok) {
-                return { success: true, message: "✅ OpenAI connection successful!" };
-            } else {
-                const errorText = await response.text();
-                return { success: false, message: `Error: ${response.status} - ${errorText.slice(0, 100)}` };
-            }
+        if (response.ok) {
+            const label = built.apiType === 'vertexai'
+                ? 'Vertex AI'
+                : built.apiType === 'gemini'
+                    ? 'Gemini'
+                    : 'OpenAI';
+            return { success: true, message: `✅ ${label} connection successful!` };
         }
+
+        const errorText = await response.text();
+        return { success: false, message: `Error: ${response.status} - ${errorText.slice(0, 100)}` };
     } catch (error) {
         return { success: false, message: `Connection failed: ${error}` };
     }
@@ -493,9 +336,9 @@ export async function fetchModels(endpoint: string, apiKey: string, apiType: Api
     }
 
     const baseUrl = normalizeEndpoint(endpoint, apiType);
+    if (!baseUrl) return [];
 
     try {
-        // 根据 API 类型使用不同的认证头
         const headers: Record<string, string> = apiType === 'gemini'
             ? { "x-goog-api-key": apiKey }
             : { "Authorization": `Bearer ${apiKey}` };
@@ -512,14 +355,12 @@ export async function fetchModels(endpoint: string, apiKey: string, apiType: Api
 
         const data = await response.json();
 
-        // OpenAI format: { data: [{ id: "model-name", ... }] }
         if (data.data && Array.isArray(data.data)) {
             return data.data
                 .map((model: { id: string }) => model.id)
                 .sort((a: string, b: string) => a.localeCompare(b));
         }
 
-        // Gemini format: { models: [{ name: "models/gemini-2.5-flash", ... }] }
         if (data.models && Array.isArray(data.models)) {
             return data.models
                 .map((model: { name: string }) => model.name.replace('models/', ''))

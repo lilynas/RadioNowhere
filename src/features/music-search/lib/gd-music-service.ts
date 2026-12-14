@@ -226,7 +226,8 @@ export async function getCompleteTrackData(track: IGDMusicTrack): Promise<{
  */
 export async function searchMusicWithValidation(
     keyword: string,
-    maxResults: number = 5
+    maxResults: number = 5,
+    page: number = 1
 ): Promise<{ track: IGDMusicTrack; url: string }[]> {
     const validatedTracks: { track: IGDMusicTrack; url: string }[] = [];
 
@@ -235,7 +236,7 @@ export async function searchMusicWithValidation(
         if (validatedTracks.length >= maxResults) break;
 
         try {
-            const tracks = await searchMusic(keyword, 10, 1, source);
+            const tracks = await searchMusic(keyword, 10, page, source);
 
             // 验证每首歌曲是否可播放
             for (const track of tracks) {
@@ -252,16 +253,4 @@ export async function searchMusicWithValidation(
     }
 
     return validatedTracks;
-}
-
-// Debug helper - expose to window for browser console testing
-if (typeof window !== 'undefined') {
-    (window as unknown as { testGDMusic: object }).testGDMusic = {
-        search: searchMusic,
-        getUrl: getMusicUrl,
-        getArt: getAlbumArt,
-        getLyrics: getLyrics,
-        getRandom: getRandomTrack,
-        getComplete: getCompleteTrackData
-    };
 }

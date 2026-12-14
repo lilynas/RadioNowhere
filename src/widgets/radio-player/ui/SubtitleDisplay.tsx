@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ScriptEvent } from '@shared/services/monitor-service';
+import { searchMusic, getAlbumArt } from '@features/music-search/lib/gd-music-service';
 
 interface SubtitleDisplayProps {
     currentLine: ScriptEvent | null;
@@ -130,24 +131,10 @@ const SubtitleDisplay = React.memo(({ currentLine, isExpanded, onExpandChange }:
 
             const fetchCover = async () => {
                 try {
-                    // 1. Search for the track
-                    const searchRes = await fetch(`https://music-api.gdstudio.xyz/api.php?types=search&source=netease&name=${encodeURIComponent(trackName)}&count=1&pages=1`);
-                    const searchData = await searchRes.json();
-
-                    if (searchData && searchData.length > 0) {
-                        const picId = searchData[0].pic_id;
-                        if (picId) {
-                            // 2. Construct picture URL
-                            // Note: The API likely returns a direct image stream or redirects to it.
-                            // However, based on typical usage, we might need to fetch the URL or just use it as src.
-                            // Let's assume we can use the API url directly as image source if it returns image data,
-                            // OR if it returns JSON with url, we handle that.
-                            // But usually "types=pic" might redirect. Let's try constructing the URL.
-                            const artUrl = `https://music-api.gdstudio.xyz/api.php?types=pic&source=netease&id=${picId}&size=500`;
-                            setCoverUrl(artUrl);
-                        } else {
-                            setCoverUrl("/default_cover.png");
-                        }
+                    const tracks = await searchMusic(trackName, 1, 1);
+                    if (tracks.length > 0 && tracks[0].picId) {
+                        const artUrl = await getAlbumArt(tracks[0].picId, 500, tracks[0].source);
+                        setCoverUrl(artUrl || "/default_cover.png");
                     } else {
                         setCoverUrl("/default_cover.png");
                     }

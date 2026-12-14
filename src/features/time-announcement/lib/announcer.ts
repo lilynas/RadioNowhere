@@ -7,6 +7,7 @@ import { ttsAgent } from '@features/tts/lib/tts-agent';
 import { audioMixer } from '@shared/services/audio-service/mixer';
 import { radioMonitor } from '@shared/services/monitor-service';
 import { TIME_ANNOUNCEMENT } from '@shared/utils/constants';
+import { getActiveStation } from '@features/stations/lib/station-store';
 
 // ================== Types ==================
 
@@ -111,10 +112,14 @@ class TimeAnnouncementService {
         else if (hour >= 18 && hour < 22) period = '晚上';
         else period = '深夜';
 
-        const hourText = hour > 12 ? hour - 12 : hour;
+        const hourText = hour > 12 ? hour - 12 : (hour === 0 ? 12 : hour);
         const minuteText = minute === 0 ? '整' : '三十分';
+        const station = getActiveStation();
+        const suffix = station.id === 'news' && minute === 0
+            ? `您正在收听 ${station.frequency} ${station.name}，接下来为您播报整点快讯。`
+            : `您正在收听 ${station.frequency} ${station.name}。`;
 
-        return `现在是北京时间，${period}${hourText}点${minuteText}。`;
+        return `现在是北京时间，${period}${hourText}点${minuteText}。${suffix}`;
     }
 
     /**

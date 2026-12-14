@@ -6,8 +6,9 @@
 import { searchMusicWithValidation, getLyrics } from '@features/music-search/lib/gd-music-service';
 import { ShowTimeline } from '@shared/types/radio-core';
 import { getRecentConcepts, getRecentSongs, isDuplicateConcept, recordSong } from '@features/history-tracking/lib/history-manager';
-import { NEWS_SERVICE } from '@shared/utils/constants';
-import { analyzeDiversity, addProhibitedArtist } from '@features/music-search/lib/diversity-manager';
+import { analyzeDiversity, addProhibitedArtist, isArtistProhibited } from '@features/music-search/lib/diversity-manager';
+import { fetchNewsroomItems, markNewsBroadcasted } from '@features/real-world/lib/news-client';
+import { fetchRealWeather } from '@features/real-world/lib/weather';
 
 // ================== Tool Definitions ==================
 
@@ -27,7 +28,7 @@ const WRITER_TOOLS_MAP: Record<string, ToolDefinition> = {
         name: 'search_music',
         description: '搜索歌曲。⚠️ 重要：此API只支持搜索【具体歌手名】或【具体歌名】。可通过 genre_hint 辅助选歌方向，但 query 仍需填写具体歌手或曲名。',
         parameters: [
-            { name: 'query', type: 'string', description: '搜索关键词（必须是具体歌手名或歌曲名，如"周杰伦"、"Shape of You"）', required: true },
+            { name: 'query', type: 'string', description: '搜索关键词（必须是具体歌手名或歌曲名，如"<具体歌手名>"或"<具体歌名>"）', required: true },
             { name: 'mood', type: 'string', description: '期望的情绪氛围（仅供参考，不影响搜索）', required: false },
             { name: 'genre_hint', type: 'string', description: '曲风提示（如“90年代｜欧美｜摇滚”），用于提醒选歌方向', required: false }
         ]
@@ -58,7 +59,7 @@ const WRITER_TOOLS_MAP: Record<string, ToolDefinition> = {
         name: 'check_artist_diversity',
         description: '检查节目中的歌手多样性。输入本节目中选择的所有歌手（用逗号分隔），系统会评估是否满足多样性和禁止列表要求。这是必须调用的最终检查。',
         parameters: [
-            { name: 'artists', type: 'string', description: '本节目中选择的所有歌手名单（用逗号分隔，如："朴树,The Weeknd,五月天,Norah Jones"）', required: true }
+            { name: 'artists', type: 'string', description: '本节目中选择的所有歌手名单（用逗号分隔，如："<歌手A>,<歌手B>,<歌手C>"）', required: true }
         ]
     },
     search_knowledge: {
@@ -168,25 +169,32 @@ export async function executeToolCall(
 
 async function executeSearchMusic(query: string, genreHint?: string): Promise<ToolResult> {
     try {
-        // 使用带验证的搜索，确保只返回可播放的歌曲
-        const validatedTracks = await searchMusicWithValidation(query, 8); // 增加搜索数量
+        // 随机翻页（1~3页），避免总是只看榜首最热门的几首歌
+        const randomPage = Math.floor(Math.random() * 3) + 1;
+        let validatedTracks = await searchMusicWithValidation(query, 8, randomPage);
+        if (validatedTracks.length === 0 && randomPage !== 1) {
+            validatedTracks = await searchMusicWithValidation(query, 8, 1);
+        }
 
-        // 过滤掉已播放的歌曲
+        // 硬过滤：排除已播歌曲 + 24小时禁播列表中的歌手
         const recentSongs = getRecentSongs();
-        const filteredTracks = validatedTracks.filter(({ track }) =>
-            !recentSongs.some(s =>
+        const filteredTracks = validatedTracks.filter(({ track }) => {
+            const songPlayed = recentSongs.some(s =>
                 s.toLowerCase().includes(track.name.toLowerCase()) ||
                 track.name.toLowerCase().includes(s.toLowerCase())
-            )
-        );
+            );
+            const artistBanned = track.artist.some(a => isArtistProhibited(a));
+            return !songPlayed && !artistBanned;
+        });
 
         // 随机打乱顺序，避免总是选第一首
-        const shuffled = filteredTracks.sort(() => Math.random() - 0.5);
+        const shuffled = [...filteredTracks].sort(() => Math.random() - 0.5);
 
         const results = shuffled.map(({ track, url }) => ({
             title: track.name,
             artist: track.artist.join(', '),
             album: track.album,
+            trackId: track.id,
             id: track.id,
             lyricId: track.lyricId,
             url: url,
@@ -196,7 +204,7 @@ async function executeSearchMusic(query: string, genreHint?: string): Promise<To
         if (results.length === 0) {
             return {
                 success: false,
-                error: `未找到可播放的歌曲："${query}"。请尝试其他歌手名或歌曲名。`
+                error: `未找到可用的新歌曲："${query}"（可能已全部在近期播过或歌手在禁播列表中）。请换一位不同风格的歌手。`
             };
         }
 
@@ -210,7 +218,7 @@ async function executeSearchMusic(query: string, genreHint?: string): Promise<To
                 genreHint: genreHint || null,
                 results,
                 recommendedIndex: recommendIndex,
-                note: `找到 ${results.length} 首可播放歌曲。建议优先考虑推荐索引 ${recommendIndex}，并结合 genre_hint 保持风格一致。`
+                note: `找到 ${results.length} 首可播放且未重复的歌曲。建议优先选择推荐索引 ${recommendIndex}，并在生成 MusicBlock 时尽量填入 trackId、source 和 artist 字段以确保精准播放。`
             }
         };
     } catch (error) {
@@ -250,46 +258,39 @@ async function executeGetLyrics(songTitle: string, lyricId?: string): Promise<To
 }
 
 /**
- * 获取实时新闻
+ * 获取实时新闻（服务端 /api/news 聚合 RSS + 按台防复读）
  */
 async function executeFetchNews(count?: number): Promise<ToolResult> {
     try {
-        const newsUrl = `${NEWS_SERVICE.API_URL}?key=${NEWS_SERVICE.API_KEY}`;
-
-        // 通过代理调用，避免 CORS
-        const response = await fetch('/api/proxy', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                url: newsUrl,
-                method: 'GET',
-                headers: { 'Accept': 'application/json' }
-            })
+        const maxCount = Math.max(3, Math.min(count || 10, 15));
+        const res = await fetchNewsroomItems({
+            category: 'all',
+            limit: maxCount,
+            excludeBroadcasted: true,
         });
 
-        if (!response.ok) {
-            return { success: false, error: `新闻API请求失败: ${response.status}` };
+        if (res.items.length === 0) {
+            return { success: false, error: '当前新闻编辑部暂无可用新闻，请稍后重试' };
         }
 
-        const data = await response.json();
-
-        if (data.code !== 201 || !data.data?.news) {
-            return { success: false, error: '新闻API返回异常' };
-        }
-
-        // 限制返回条数
-        const maxCount = Math.min(count || 10, 15);
-        const newsList = data.data.news.slice(0, maxCount);
+        // 标记前几条为已下发，避免同日反复播报
+        markNewsBroadcasted(res.items.slice(0, 5).map(i => i.id));
 
         return {
             success: true,
             data: {
-                date: data.data.date || new Date().toLocaleDateString('zh-CN'),
-                title: data.data.title || '今日新闻快讯',
-                news: newsList,
-                weiyu: data.data.weiyu || null,
-                count: newsList.length,
-                note: '以上为今日实时新闻，可选择2-5条有趣新闻进行播报和点评'
+                date: new Date().toLocaleDateString('zh-CN'),
+                fetchedAt: res.fetchedAt,
+                sources: res.sources,
+                news: res.items.map(item => ({
+                    source: item.source,
+                    category: item.category,
+                    title: item.title,
+                    summary: item.summary,
+                    publishedAt: item.publishedAt,
+                })),
+                count: res.items.length,
+                note: '以上为刚刚拉取的真实实时新闻（已过滤本日已播条目），请直接引用具体事件与来源进行快报播报，严禁编造或改聊泛泛话题。'
             }
         };
     } catch (error) {
@@ -320,22 +321,44 @@ async function executeSearchKnowledge(query: string, limit?: number): Promise<To
 }
 
 async function executeFetchTrending(topic?: string, count?: number): Promise<ToolResult> {
-    const safeCount = Math.max(1, Math.min(count || 5, 10));
-    const normalizedTopic = (topic || '综合').trim() || '综合';
+    const safeCount = Math.max(1, Math.min(count || 6, 10));
+    const normalizedTopic = (topic || '').toLowerCase();
+    const category = normalizedTopic.includes('科技') || normalizedTopic.includes('tech')
+        ? 'tech'
+        : normalizedTopic.includes('财经') || normalizedTopic.includes('金融')
+            ? 'finance'
+            : normalizedTopic.includes('国际')
+                ? 'world'
+                : 'hot';
 
+    const res = await fetchNewsroomItems({
+        category,
+        limit: safeCount,
+        excludeBroadcasted: true,
+    });
+
+    if (res.items.length > 0) {
+        return {
+            success: true,
+            data: {
+                topic: topic || category,
+                sources: res.sources,
+                items: res.items.map(i => `[${i.source}] ${i.title}${i.summary ? `：${i.summary.slice(0, 60)}` : ''}`),
+                note: '以上为实时热议话题，请直接挑选 1-2 条具体事件展开点评。'
+            }
+        };
+    }
+
+    // 若特定分类为空则退回综合实时新闻
+    const fallback = await fetchNewsroomItems({ category: 'all', limit: safeCount });
     return {
-        success: true,
+        success: fallback.items.length > 0,
         data: {
-            topic: normalizedTopic,
-            items: [
-                `${normalizedTopic}：AI 产品更新与行业竞争`,
-                `${normalizedTopic}：电影/剧集口碑分化讨论`,
-                `${normalizedTopic}：短视频平台新趋势`,
-                `${normalizedTopic}：年轻人消费观变化`,
-                `${normalizedTopic}：城市夜生活与陪伴经济`
-            ].slice(0, safeCount),
-            note: '热点为结构化候选话题，请在节目中选择其中 1-2 个展开。'
-        }
+            topic: topic || '综合',
+            items: fallback.items.map(i => `[${i.source}] ${i.title}`),
+            note: '实时热榜数据'
+        },
+        error: fallback.items.length === 0 ? '暂无实时热点数据' : undefined,
     };
 }
 
@@ -366,18 +389,26 @@ async function executeSearchQuotes(theme: string, count?: number): Promise<ToolR
 }
 
 async function executeFetchWeather(city?: string): Promise<ToolResult> {
-    const resolvedCity = (city || '本地城市').trim() || '本地城市';
+    const weather = await fetchRealWeather(city);
+    if (!weather) {
+        return {
+            success: false,
+            error: '未配置天气城市或 Open-Meteo 暂不可达（请在设置中填写城市名，本段可跳过天气播报）',
+        };
+    }
 
     return {
         success: true,
         data: {
-            city: resolvedCity,
-            condition: '多云转晴',
-            temperature: '18-26°C',
-            humidity: '62%',
-            advice: '早晚温差较大，外出可备薄外套。',
-            source: 'mock_weather',
-            note: '当前为降级天气信息，若需精确天气请接入真实 API。'
+            city: weather.city,
+            condition: weather.condition,
+            temperature: `${weather.temperatureC}°C`,
+            apparentTemperature: `${weather.apparentTempC}°C`,
+            humidity: `${weather.humidity}%`,
+            sunrise: weather.sunrise,
+            sunset: weather.sunset,
+            source: 'open-meteo',
+            note: '以上为真实实时天气，请自然融入播报，勿编造未提供的数据。'
         }
     };
 }
@@ -417,13 +448,20 @@ function executeSubmitShow(
         // 记录使用的歌曲（预记录，避免后续重复选曲）
         for (const block of timeline.blocks) {
             if (block.type === 'music' && block.search) {
-                recordSong(block.search);
+                recordSong(block.search, block.artist);
 
-                // 从搜索词中提取歌手名并添加到禁止列表
-                const parts = block.search.split(' - ');
-                if (parts.length === 2) {
-                    const artistName = parts[0].trim();
-                    addProhibitedArtist(artistName);
+                if (block.artist) {
+                    for (const artistName of block.artist.split(/[,/&]/)) {
+                        const trimmed = artistName.trim();
+                        if (trimmed) addProhibitedArtist(trimmed);
+                    }
+                } else {
+                    // 兜底：从搜索词中提取歌手名
+                    const parts = block.search.split(' - ');
+                    if (parts.length === 2) {
+                        const artistName = parts[0].trim();
+                        addProhibitedArtist(artistName);
+                    }
                 }
             }
         }
