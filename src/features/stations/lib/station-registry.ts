@@ -15,14 +15,17 @@ const NOWHERE_STATION: StationConfig = {
     tagline: 'THE FREQUENCY OF THE LOST',
     accentColor: '#a855f7',
     category: 'music',
-    allowedShowTypes: undefined,
+    allowedShowTypes: { story: 4, nighttalk: 3, talk: 2, music: 2, drama: 1 },
     shifts: [
         {
             id: 'day',
             label: '漫游频道',
             hours: [6, 21],
-            residentPool: [],
-            tonePrompt: '自由多元的独立网络电台风格，话题覆盖广泛，节奏松弛有对话感。',
+            residentPool: [
+                { roleId: 'host1', roleName: '禾苗', voiceName: 'Despina', personality: '带着录音笔散步的城市观察员，记得路边小店的声音，聊到一半常推翻自己的猜测。' },
+                { roleId: 'host2', roleName: '北河', voiceName: 'Achird', personality: '常坐公交走错站的剪辑师，爱从别人略过的一句话里挑出故事。' },
+            ],
+            tonePrompt: '从街角一件小事走进陌生人的生活，像递给朋友一卷有环境声的私人磁带。',
             energyRange: [4, 8],
             talkMusicRatio: [55, 45],
         },
@@ -30,8 +33,11 @@ const NOWHERE_STATION: StationConfig = {
             id: 'night',
             label: '深夜失眠频道',
             hours: [21, 6],
-            residentPool: [],
-            tonePrompt: '带有温柔赛博浪漫气质的深夜陪伴电台，治愈而不矫情。',
+            residentPool: [
+                { roleId: 'host1', roleName: '北河', voiceName: 'Achird', personality: '夜班剪辑师，爱留着被剪掉的那几秒空白。肯承认自己记错了，不代听众下结论。' },
+                { roleId: 'host2', roleName: '禾苗', voiceName: 'Despina', personality: '把声音当路标的散步爱好者，擅长从细节里听出对方的言外之意。' },
+            ],
+            tonePrompt: '像关灯后给一个还醒着的朋友留语音，允许话没说尽，避开安慰套话。',
             energyRange: [2, 6],
             talkMusicRatio: [50, 50],
         }
@@ -69,7 +75,7 @@ const JAZZ_STATION: StationConfig = {
         },
         {
             id: 'night',
-            label: '深夜蓝调档',
+            label: '深夜黑胶档',
             hours: [19, 6],
             residentPool: [
                 {
@@ -239,7 +245,7 @@ const NEWS_STATION: StationConfig = {
             ],
             tonePrompt: '专业高效的真实资讯广播风格（类似 NPR / 中国之声），信息密度高、几乎不放歌，重点解读当日新闻与科技商业动态。',
             energyRange: [5, 7],
-            talkMusicRatio: [95, 5],
+            talkMusicRatio: [100, 0],
         },
         {
             id: 'night',
@@ -261,7 +267,7 @@ const NEWS_STATION: StationConfig = {
             ],
             tonePrompt: '晚间深度新闻评论与科技/社会观察，节奏平稳、观点鲜明。',
             energyRange: [3, 6],
-            talkMusicRatio: [95, 5],
+            talkMusicRatio: [100, 0],
         }
     ],
 };
@@ -301,7 +307,7 @@ const TALK_STATION: StationConfig = {
             ],
             tonePrompt: 'GTA WCTR / Chatterbox 风格的高能双人脱口秀，穿插模拟听众热线（speaker 用 guest），对话机智好笑、节奏飞快。',
             energyRange: [6, 9],
-            talkMusicRatio: [90, 10],
+            talkMusicRatio: [100, 0],
         },
         {
             id: 'night',
@@ -323,7 +329,7 @@ const TALK_STATION: StationConfig = {
             ],
             tonePrompt: '深夜听众热线 + 都市怪谈 + 人生吐槽，可安排 guest 角色作为打进直播间的热线听众。',
             energyRange: [4, 7],
-            talkMusicRatio: [88, 12],
+            talkMusicRatio: [100, 0],
         }
     ],
 };

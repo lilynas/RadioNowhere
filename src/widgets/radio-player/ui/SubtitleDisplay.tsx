@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ScriptEvent } from '@shared/services/monitor-service';
-import { searchMusic, getAlbumArt } from '@features/music-search/lib/gd-music-service';
+import { SOURCE_NAMES } from '@features/music-search/lib/music-provider';
+import Image from 'next/image';
 
 interface SubtitleDisplayProps {
     currentLine: ScriptEvent | null;
@@ -19,8 +20,8 @@ interface DisplayInfo {
 }
 
 const hostNames: Record<string, string> = {
-    'host1': '阿静',
-    'host2': '小北',
+    'host1': '主持人',
+    'host2': '搭档',
     'LUNA': 'LUNA',
     'luna': 'LUNA',
     'ARIA': 'Aria',
@@ -57,8 +58,7 @@ function resolveDisplayInfo(currentLine: ScriptEvent | null): DisplayInfo {
         };
     }
 
-    const lowerText = text.toLowerCase();
-    if (speaker === 'music' || speaker === 'dj' || lowerText.includes('music')) {
+    if (speaker === 'music' || currentLine.musicMeta) {
         if (currentLine.musicMeta) {
             const { trackName, artist, album } = currentLine.musicMeta;
             return {
@@ -99,8 +99,8 @@ function resolveDisplayInfo(currentLine: ScriptEvent | null): DisplayInfo {
 
 const SubtitleDisplay = React.memo(({ currentLine, isExpanded, onExpandChange }: SubtitleDisplayProps) => {
     const displayInfo = useMemo(() => resolveDisplayInfo(currentLine), [currentLine]);
-    const [coverUrl, setCoverUrl] = useState("/default_cover.png");
-    const lastFetchedTrack = useRef<string>("");
+    const meta = currentLine?.musicMeta;
+    const coverUrl = meta?.coverUrl || '/default_cover.png';
 
     useEffect(() => {
         if (displayInfo.type !== 'talk' && isExpanded) {
@@ -110,49 +110,6 @@ const SubtitleDisplay = React.memo(({ currentLine, isExpanded, onExpandChange }:
 
     // 模拟声波数据
     const bars = Array.from({ length: 20 });
-
-    // Fetch cover art when music track changes
-    useEffect(() => {
-        const eventCover = currentLine?.musicMeta?.coverUrl;
-        if (displayInfo.type === 'music' && eventCover) {
-            setTimeout(() => {
-                setCoverUrl(eventCover);
-            }, 0);
-            lastFetchedTrack.current = displayInfo.displayName;
-            return;
-        }
-
-        if (displayInfo.type === 'music' && displayInfo.displayName && displayInfo.displayName !== 'Now Playing' && displayInfo.displayName !== 'Radio Nowhere') {
-            const trackName = displayInfo.displayName;
-
-            // Avoid refetching same track
-            if (lastFetchedTrack.current === trackName) return;
-            lastFetchedTrack.current = trackName;
-
-            const fetchCover = async () => {
-                try {
-                    const tracks = await searchMusic(trackName, 1, 1);
-                    if (tracks.length > 0 && tracks[0].picId) {
-                        const artUrl = await getAlbumArt(tracks[0].picId, 500, tracks[0].source);
-                        setCoverUrl(artUrl || "/default_cover.png");
-                    } else {
-                        setCoverUrl("/default_cover.png");
-                    }
-                } catch (err) {
-                    console.error("Failed to fetch cover art:", err);
-                    setCoverUrl("/default_cover.png");
-                }
-            };
-
-            fetchCover();
-        } else if (displayInfo.type !== 'music') {
-            // Reset to default for non-music
-            setTimeout(() => {
-                setCoverUrl("/default_cover.png");
-            }, 0);
-            lastFetchedTrack.current = "";
-        }
-    }, [currentLine?.musicMeta?.coverUrl, displayInfo.type, displayInfo.displayName]);
 
     const showCover = displayInfo.type !== 'talk' && !isExpanded;
 
@@ -173,7 +130,7 @@ const SubtitleDisplay = React.memo(({ currentLine, isExpanded, onExpandChange }:
                                 className="mb-6 sm:mb-8"
                             >
                                 <div className="w-48 h-48 md:w-56 md:h-56 rounded-[24px] overflow-hidden relative shadow-2xl shadow-black/50 group mx-auto">
-                                    <img
+                                    <Image unoptimized fill
                                         src={coverUrl}
                                         alt="Album Cover"
                                         className="w-full h-full object-cover transform transition-transform duration-700 group-hover:scale-110 bg-neutral-900"
@@ -198,7 +155,7 @@ const SubtitleDisplay = React.memo(({ currentLine, isExpanded, onExpandChange }:
                             className="w-full flex items-center gap-3 px-4 pb-4 border-b border-white/5 mb-4"
                         >
                             <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0">
-                                <img src={coverUrl} alt="Current cover" className="w-full h-full object-cover" />
+                                <Image unoptimized width={40} height={40} src={coverUrl} alt="Current cover" className="w-full h-full object-cover" />
                             </div>
                             <div className="flex flex-col overflow-hidden">
                                 <span className="text-white font-bold truncate">{displayInfo.displayName}</span>
@@ -219,6 +176,22 @@ const SubtitleDisplay = React.memo(({ currentLine, isExpanded, onExpandChange }:
                             >
                                 {displayInfo.displayName}
                             </motion.h2>
+
+                            {meta && (
+                                <div className="flex max-w-full flex-col items-center gap-1 px-5 mb-4 -mt-2 text-sm text-neutral-300">
+                                    <span className="max-w-full truncate" title={meta.artist}>{meta.artist}</span>
+                                    {meta.source && (
+                                        <div className="flex gap-2 text-xs text-neutral-400">
+                                            <a className="hover:text-orange-300 underline underline-offset-2" target="_blank" rel="noopener noreferrer"
+                                                href={meta.source === 'jamendo' ? 'https://www.jamendo.com/track/' + meta.trackId : 'https://music.gdstudio.xyz/'}>
+                                                {meta.source === 'jamendo' ? 'Jamendo' : 'GD音乐台 · ' + (SOURCE_NAMES[meta.source] ?? meta.source)}
+                                            </a>
+                                            {meta.licenseUrl && <a className="hover:text-orange-300 underline underline-offset-2"
+                                                target="_blank" rel="noopener noreferrer" href={meta.licenseUrl}>作品许可</a>}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
 
                             {/* Status & Visualizer */}
                             {!isExpanded && (

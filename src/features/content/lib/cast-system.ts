@@ -341,7 +341,7 @@ export class CastDirector {
      */
     selectCast(
         showType: ShowType,
-        optionsOrCount?: number | { customRoleCount?: number; residentPool?: CastMember[] }
+        optionsOrCount?: number | { customRoleCount?: number; residentPool?: CastMember[]; coHosts?: boolean }
     ): Cast {
         const template = SHOW_TEMPLATES.find(t => t.type === showType) || SHOW_TEMPLATES[0];
         this.usedVoices.clear();
@@ -352,6 +352,17 @@ export class CastDirector {
         const residentPool = typeof optionsOrCount === 'object'
             ? (optionsOrCount?.residentPool || [])
             : [];
+
+        // 夜话的访谈、怪谈、综艺都由同一对搭档主持，热线是可选的第三人。
+        if (typeof optionsOrCount === 'object' && optionsOrCount.coHosts && residentPool.length === 2) {
+            return {
+                showType, showName: template.name,
+                members: [...residentPool, {
+                    roleId: 'guest', roleName: '热线听众', voiceName: 'Iapetus',
+                    personality: '只知道自己碰见的那一小段，偶尔纠正主持人的猜测。没有来电情节时不出场。',
+                }],
+            };
+        }
 
         // 确定实际角色数量
         const [minCast, maxCast] = template.castSize;
@@ -367,7 +378,7 @@ export class CastDirector {
         for (let i = 0; i < roleCount && i < template.roles.length; i++) {
             const role = template.roles[i];
 
-            if (HOST_ROLE_IDS.has(role.id) && residentIdx < residentPool.length) {
+            if ((i === 0 || HOST_ROLE_IDS.has(role.id)) && residentIdx < residentPool.length) {
                 const resident = residentPool[residentIdx++];
                 this.usedVoices.add(resident.voiceName);
                 members.push({

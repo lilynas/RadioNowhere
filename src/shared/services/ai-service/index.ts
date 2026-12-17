@@ -156,7 +156,15 @@ function getServiceFromUrl(url: string): 'AI' | 'TTS' | 'Music' | 'Lyrics' | 'Pr
         if (lowerUrl.includes('tts') || lowerUrl.includes('speech')) return 'TTS';
         return 'AI';
     }
-    if (lowerUrl.includes('/audio/speech') || lowerUrl.includes('/api/synthesis') || lowerUrl.includes('/v1/tts')) {
+    if (
+        lowerUrl.includes('/audio/speech') ||
+        lowerUrl.includes('/api/synthesis') ||
+        lowerUrl.includes('/v1/tts') ||
+        lowerUrl.includes('tts.speech.microsoft.com') ||
+        lowerUrl.includes('/cognitiveservices/v1') ||
+        lowerUrl.includes('texttospeech.googleapis.com') ||
+        lowerUrl.includes('text:synthesize')
+    ) {
         return 'TTS';
     }
     if (lowerUrl.includes('music-api') || lowerUrl.includes('gdstudio')) {
@@ -168,7 +176,13 @@ function getServiceFromUrl(url: string): 'AI' | 'TTS' | 'Music' | 'Lyrics' | 'Pr
 
 function getActionFromUrl(url: string): string {
     if (url.includes('generateContent') || url.includes('chat/completions')) return 'Generate Content';
-    if (url.includes('/audio/speech') || url.includes('/api/synthesis') || url.includes('/v1/tts')) return 'Synthesize Speech';
+    if (
+        url.includes('/audio/speech') ||
+        url.includes('/api/synthesis') ||
+        url.includes('/v1/tts') ||
+        url.includes('/cognitiveservices/v1') ||
+        url.includes('text:synthesize')
+    ) return 'Synthesize Speech';
     if (url.includes('search')) return 'Search Music';
     if (url.includes('types=url')) return 'Get Music URL';
     if (url.includes('types=lyric')) return 'Fetch Lyrics';
@@ -189,8 +203,10 @@ export async function apiFetch(
         signal: options.signal,
     };
 
-    if (options.body && options.method !== 'GET') {
-        fetchOptions.body = JSON.stringify(options.body);
+    if (options.body !== undefined && options.body !== null && options.method !== 'GET') {
+        fetchOptions.body = typeof options.body === 'string'
+            ? options.body
+            : JSON.stringify(options.body);
     }
 
     const service = getServiceFromUrl(url);

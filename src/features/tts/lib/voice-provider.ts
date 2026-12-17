@@ -7,6 +7,8 @@ import { getSettings, TTSProvider } from '@shared/services/storage-service/setti
 import { TTS_VOICES, TTSVoice } from '@features/voice-profiles/lib/voice-manager';
 import { MICROSOFT_TTS_VOICES, MicrosoftTTSVoice } from '@features/voice-profiles/lib/microsoft-voices';
 import { OPENAI_TTS_VOICES } from './openai-tts';
+import { AZURE_ZH_VOICES } from './azure-tts';
+import { CHIRP3_VOICES } from './chirp3-tts';
 
 // ================== Unified Voice Interface ==================
 
@@ -82,6 +84,34 @@ const VERIFIED_EDGE_VOICES = new Set([
 export function getAvailableVoices(): UnifiedVoice[] {
     const settings = getSettings();
 
+    if (settings.ttsProvider === 'azure') {
+        return AZURE_ZH_VOICES.map(v => ({
+            id: v.id,
+            name: v.name,
+            gender: v.gender,
+            language: 'zh' as const,
+            style: v.style,
+        }));
+    }
+
+    if (settings.ttsProvider === 'chirp3') {
+        const locale = settings.chirp3TtsLocale?.trim() || 'cmn-CN';
+        const lang: UnifiedVoice['language'] = locale.startsWith('cmn') || locale.startsWith('zh')
+            ? 'zh'
+            : locale.startsWith('ja')
+                ? 'ja'
+                : locale.startsWith('en')
+                    ? 'en'
+                    : 'multi';
+        return CHIRP3_VOICES.map(v => ({
+            id: `${locale}-Chirp3-HD-${v.id}`,
+            name: `${v.id} (Chirp 3 HD)`,
+            gender: v.gender,
+            language: lang,
+            style: v.style,
+        }));
+    }
+
     if (settings.ttsProvider === 'fish') {
         const refId = settings.fishTtsReferenceId?.trim() || 'default';
         return [
@@ -136,13 +166,17 @@ export function getVoicesByLanguage(lang: 'zh' | 'en' | 'ja' | 'multi'): Unified
 export function getVoiceListForPrompt(): string {
     const settings = getSettings();
     const voices = getAvailableVoices();
-    const provider = settings.ttsProvider === 'microsoft'
-        ? '微软 read-aloud TTS'
-        : settings.ttsProvider === 'openai'
-            ? 'OpenAI TTS'
-            : settings.ttsProvider === 'fish'
-                ? 'Fish Audio TTS'
-                : 'Google Gemini TTS';
+    const provider = settings.ttsProvider === 'azure'
+        ? 'Azure Speech TTS (F0/Standard)'
+        : settings.ttsProvider === 'chirp3'
+            ? 'Google Cloud Chirp 3 HD TTS'
+            : settings.ttsProvider === 'microsoft'
+                ? '微软 read-aloud TTS'
+                : settings.ttsProvider === 'openai'
+                    ? 'OpenAI TTS'
+                    : settings.ttsProvider === 'fish'
+                        ? 'Fish Audio TTS'
+                        : 'Google Gemini TTS';
 
     // 按语言分组
     const zhVoices = voices.filter(v => v.language === 'zh');

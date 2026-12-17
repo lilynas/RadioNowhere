@@ -5,7 +5,8 @@
 const STORAGE_KEY = "radio_nowhere_settings";
 
 export type ApiType = "openai" | "gemini" | "vertexai";
-export type TTSProvider = "gemini" | "microsoft" | "openai" | "fish";
+export type TTSProvider = "gemini" | "azure" | "chirp3" | "microsoft" | "openai" | "fish";
+export type RoleVoiceMap = Record<string, string>;
 
 export interface IApiSettings {
     endpoint: string;      // API base URL (e.g., https://api.openai.com)
@@ -47,9 +48,30 @@ export interface IApiSettings {
     fishTtsReferenceId: string;  // 可选音色模型 ID (reference_id)
     fishTtsLatency: "normal" | "balanced"; // 延迟模式
 
+    // Azure Speech Service (F0 / Standard REST TTS) 配置
+    azureTtsRegion: string;      // Azure 区域 (如 eastus, eastasia, southeastasia)
+    azureTtsApiKey: string;      // Azure Speech Subscription Key
+    azureTtsEndpoint: string;    // 可选自定义转发/终结点地址
+    azureTtsVoice: string;       // 默认兜底音色 (如 zh-CN-XiaoxiaoNeural)
+    azureTtsRate: number;        // 语速百分比 (-50 到 50)
+    azureTtsPitch: number;       // 音调百分比 (-20 到 20)
+    azureTtsVoiceMap: RoleVoiceMap; // 独立多角色音色映射
+
+    // Google Cloud Text-to-Speech (Chirp 3 HD) 配置
+    chirp3TtsEndpoint: string;   // 默认: https://texttospeech.googleapis.com
+    chirp3TtsApiKey: string;     // Google Cloud API Key (AIza...) 或 OAuth Token (ya29...)
+    chirp3TtsLocale: string;     // 语言区域 (默认 cmn-CN)
+    chirp3TtsVoice: string;      // 默认兜底音色 (如 Aoede 或 cmn-CN-Chirp3-HD-Aoede)
+    chirp3TtsSpeakingRate: number; // 语速 (0.25 - 2.0)
+    chirp3TtsVoiceMap: RoleVoiceMap; // 独立多角色音色映射
+
     // 现实世界感知配置（Phase 3）
     weatherCity: string;         // 城市名（Open-Meteo 免 Key 实时天气，留空不播天气）
     customNewsEndpoint: string;  // 可选自定义 RSS 或 DailyHotApi JSON 地址
+
+    // 可选音乐服务。只接受只读 API 所需的标识，不使用账户密码或应用 Secret。
+    jamendoClientId: string;
+    lastfmApiKey: string;
 
     // 播放配置
     preloadBlockCount: number;  // 提前准备的 block 数量 (推荐: 5)
@@ -88,9 +110,26 @@ export const DEFAULT_SETTINGS: IApiSettings = {
     fishTtsModel: "s2-pro",
     fishTtsReferenceId: "",
     fishTtsLatency: "normal",
+    // Azure Speech (F0 / Standard)
+    azureTtsRegion: "eastus",
+    azureTtsApiKey: "",
+    azureTtsEndpoint: "",
+    azureTtsVoice: "zh-CN-XiaoxiaoNeural",
+    azureTtsRate: 0,
+    azureTtsPitch: 0,
+    azureTtsVoiceMap: {},
+    // Google Cloud Chirp 3 HD
+    chirp3TtsEndpoint: "https://texttospeech.googleapis.com",
+    chirp3TtsApiKey: "",
+    chirp3TtsLocale: "cmn-CN",
+    chirp3TtsVoice: "Aoede",
+    chirp3TtsSpeakingRate: 1.0,
+    chirp3TtsVoiceMap: {},
     // 现实世界感知
     weatherCity: "",
     customNewsEndpoint: "",
+    jamendoClientId: "",
+    lastfmApiKey: "",
     // 播放配置
     preloadBlockCount: 3,
 };
@@ -106,6 +145,19 @@ export const TTS_VOICES = [
     { name: 'Puck', desc: '中性 · 活泼开朗' },
     { name: 'Sadachbia', desc: '男声 · 低沉有磁性' },
 ];
+
+function sanitizeVoiceMap(raw: unknown): RoleVoiceMap {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return {};
+    }
+    const result: RoleVoiceMap = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof v === 'string' && v.trim()) {
+            result[k] = v.trim();
+        }
+    }
+    return result;
+}
 
 /**
  * Get API settings from LocalStorage
@@ -155,9 +207,32 @@ export function getSettings(): IApiSettings {
             fishTtsModel: parsed.fishTtsModel ?? DEFAULT_SETTINGS.fishTtsModel,
             fishTtsReferenceId: parsed.fishTtsReferenceId ?? DEFAULT_SETTINGS.fishTtsReferenceId,
             fishTtsLatency: parsed.fishTtsLatency ?? DEFAULT_SETTINGS.fishTtsLatency,
+            // Azure Speech (F0 / Standard)
+            azureTtsRegion: parsed.azureTtsRegion ?? DEFAULT_SETTINGS.azureTtsRegion,
+            azureTtsApiKey: parsed.azureTtsApiKey ?? DEFAULT_SETTINGS.azureTtsApiKey,
+            azureTtsEndpoint: parsed.azureTtsEndpoint ?? DEFAULT_SETTINGS.azureTtsEndpoint,
+            azureTtsVoice: parsed.azureTtsVoice ?? DEFAULT_SETTINGS.azureTtsVoice,
+            azureTtsRate: typeof parsed.azureTtsRate === 'number' && Number.isFinite(parsed.azureTtsRate)
+                ? parsed.azureTtsRate
+                : DEFAULT_SETTINGS.azureTtsRate,
+            azureTtsPitch: typeof parsed.azureTtsPitch === 'number' && Number.isFinite(parsed.azureTtsPitch)
+                ? parsed.azureTtsPitch
+                : DEFAULT_SETTINGS.azureTtsPitch,
+            azureTtsVoiceMap: sanitizeVoiceMap(parsed.azureTtsVoiceMap),
+            // Google Cloud Chirp 3 HD
+            chirp3TtsEndpoint: parsed.chirp3TtsEndpoint ?? DEFAULT_SETTINGS.chirp3TtsEndpoint,
+            chirp3TtsApiKey: parsed.chirp3TtsApiKey ?? DEFAULT_SETTINGS.chirp3TtsApiKey,
+            chirp3TtsLocale: parsed.chirp3TtsLocale ?? DEFAULT_SETTINGS.chirp3TtsLocale,
+            chirp3TtsVoice: parsed.chirp3TtsVoice ?? DEFAULT_SETTINGS.chirp3TtsVoice,
+            chirp3TtsSpeakingRate: typeof parsed.chirp3TtsSpeakingRate === 'number' && Number.isFinite(parsed.chirp3TtsSpeakingRate)
+                ? parsed.chirp3TtsSpeakingRate
+                : DEFAULT_SETTINGS.chirp3TtsSpeakingRate,
+            chirp3TtsVoiceMap: sanitizeVoiceMap(parsed.chirp3TtsVoiceMap),
             // 现实世界感知
             weatherCity: parsed.weatherCity ?? DEFAULT_SETTINGS.weatherCity,
             customNewsEndpoint: parsed.customNewsEndpoint ?? DEFAULT_SETTINGS.customNewsEndpoint,
+            jamendoClientId: typeof parsed.jamendoClientId === 'string' ? parsed.jamendoClientId.trim() : '',
+            lastfmApiKey: typeof parsed.lastfmApiKey === 'string' ? parsed.lastfmApiKey.trim() : '',
             // 播放配置
             preloadBlockCount: parsed.preloadBlockCount ?? DEFAULT_SETTINGS.preloadBlockCount,
         };

@@ -69,6 +69,14 @@ describe('diversity-manager (v2 per-station)', () => {
         expect(isTrackRecentlyPlayedGlobally('Blue in Green')).toBe(false);
     });
 
+    it('normalizes cross-catalog song names and spelling variants for artist rotation', () => {
+        recordGlobalTrack('Déjà-Vu');
+        expect(isTrackRecentlyPlayedGlobally('DEJA VU')).toBe(true);
+        addProhibitedArtist('José González', 'nowhere');
+        expect(isArtistProhibited('Jose Gonzalez', 'nowhere')).toBe(true);
+        expect(isArtistProhibited('Jose Gonzalez', 'jazz')).toBe(false);
+    });
+
     it('scores diversity accurately and zeroes out score on prohibited violation', () => {
         clearProhibitedArtists('nowhere');
         const high = analyzeDiversity(['陈粒', 'Bill Evans', '宇多田光'], 'nowhere');

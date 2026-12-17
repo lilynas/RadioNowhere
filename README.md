@@ -40,7 +40,7 @@ The station exists in a fictional atmosphere blending cyberpunk aesthetics with 
 | Agent | Role | Key Features |
 |-------|------|--------------|
 | **Writer Agent** | Content Generation | ReAct tool-calling (MAX_REACT_LOOPS: 30), dynamic program types, multi-character support, world-bible context |
-| **Director Agent** | Show Orchestration | Timeline management, double-buffered preloading, session persistence, music URL caching (10min TTL) |
+| **Director Agent** | Show Orchestration | Timeline management, double-buffered preloading, session persistence, short-lived stream URL caching |
 | **TTS Agent** | Speech Synthesis | 30+ Gemini voices, Microsoft TTS backup, priority queue (MAX_CONCURRENT_TTS: 5), audio caching |
 
 ### 🎭 Program Types
@@ -58,7 +58,7 @@ The Writer Agent dynamically generates diverse content:
 
 ### 🎵 Audio System
 
-- **🎶 GD Studio Music API** - Smart music discovery with netease/kuwo/joox sources
+- **🎶 Music discovery** - GD音乐台 with optional Jamendo streaming and similar artists from Last.fm
 - **📝 LRC Lyrics Parser** - Real-time synchronized lyrics display
 - **🎛️ Audio Mixer** - Multi-track mixing with independent volume controls and fade effects
 - **📡 Howler.js Engine** - High-performance web audio playback
@@ -138,7 +138,7 @@ radio-nowhere/
 │   │   ├── agents/               # Director Agent & Execution logic
 │   │   ├── content/              # Writer Agent & Script generation
 │   │   ├── tts/                  # Text-to-Speech logic & providers
-│   │   ├── music-search/         # GD Music API & Search logic
+│   │   ├── music-search/         # Music providers, discovery and rate limiting
 │   │   ├── history-tracking/     # Playback history
 │   │   └── time-announcement/    # Hourly time service
 │   │
@@ -164,7 +164,7 @@ The Writer Agent generates radio content using the ReAct (Reasoning + Acting) pa
 
 - **ReAct Loops**: Up to 30 reasoning-acting cycles per show generation
 - **Tool Calling**: Five built-in tools:
-  - `search_music` - Search for specific artists or songs via GD Studio API
+  - `search_music` - Search the enabled catalogs for artists or songs
   - `get_lyrics` - Fetch LRC format lyrics for music integration
   - `fetch_news` - Get today's trending news for content inspiration
   - `check_duplicate` - Verify concept uniqueness within 1-hour history
@@ -210,12 +210,17 @@ A multi-track audio controller using Howler.js for seamless music and voice mixi
 - **Volume Ducking**: Automatically ducks music volume (15%) when speech is playing.
 - **PCM Support**: Converts Gemini 24kHz PCM data to WAV for browser playback.
 
-### Music Search Feature (`@features/music-search/lib/gd-music-service.ts`)
+### Music discovery and playback
 
-Integrates with GD Studio Music API for smart music discovery.
+Open **Settings → 音乐来源与推荐**. Each optional service works independently. Use **测试** beside a field to make a read-only request, then **Save** at the bottom of the panel. Clear a field and save to disable that service. Changes apply to the next episode generated. Settings are stored in this browser's localStorage. Only enter your own Client ID or API key. Never enter an application secret.
 
-- **Multiple Sources**: Netease, Kuwo, Joox support.
-- **Lyrics Engine**: Integrated `@features/music-search/lib/lyrics-parser.ts` for real-time synchronization.
+- [GD音乐台](https://music.gdstudio.xyz/) works without an extra key. NetEase and JOOX take turns on the first search. Bilibili is a fallback. Kuwo is kept for old saved recordings. GD's [API description](https://music-api.gdstudio.xyz/api.php) specifies personal study only and prohibits downloads, redistribution and commercial use.
+- [Jamendo](https://devportal.jamendo.com/) accepts a **Client ID**. The station searches by genre or topic, checks the track's stream field, skips missing or NoDerivatives licenses, and displays the artist, a track link and its license. Follow the [Jamendo terms](https://devportal.jamendo.com/api_terms_of_use) and individual licenses.
+- [Last.fm](https://www.last.fm/api/account/create) accepts an **API key**. It suggests artists related to a seed artist. Only recordings found in a playback catalog can appear in the script.
+
+The episode planner checks candidates in small batches and stops when it has enough distinct artists and titles. The player probes browser media metadata when available. Some mobile browsers defer loading until playback, so a probe timeout is inconclusive. An expired URL gets one refresh. Switching providers after an announcement requires matching normalized artists, title, nonempty album and compatible durations when both are known. This check uses metadata and cannot verify an audio fingerprint. Only a successful playback start updates history.
+
+The provider registry lives in `src/features/music-search/lib/music-service.ts`. Search, stream resolution, artwork and lyrics share one GD budget per open page (5 starts per 10 seconds and 10 per minute). Jamendo and Last.fm have independent budgets. Identical requests share work. Stream URLs stay in memory for up to 10 minutes on GD and 5 minutes on Jamendo, outside generated scripts and saved sessions. An unconfigured service is skipped. A failed lookup can fall back to the remaining catalogs or to a spoken segment. Open **Agent Monitor → Logs** to inspect per-source search, validation and playback results for this page.
 
 ---
 

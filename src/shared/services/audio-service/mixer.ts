@@ -101,6 +101,7 @@ export function detectAudioFormat(data: ArrayBuffer): DetectedAudioFormat {
 
 export class AudioMixer {
     private musicHowl: Howl | null = null;
+    private cancelMusicLoad?: () => void;
     private voiceHowl: Howl | null = null;
 
     private musicVolume: number = AUDIO.MUSIC_DEFAULT_VOLUME;
@@ -126,16 +127,13 @@ export class AudioMixer {
      */
     async playMusic(
         url: string,
-        options?: { fadeIn?: number; format?: string; html5?: boolean; startOffsetSec?: number }
+        options?: { fadeIn?: number; format?: string; html5?: boolean; timeoutMs?: number; startOffsetSec?: number; onEnd?: () => void }
     ): Promise<{ success: boolean; error?: string }> {
-        const LOAD_TIMEOUT = AUDIO.MUSIC_LOAD_TIMEOUT;
+        const LOAD_TIMEOUT = options?.timeoutMs ?? AUDIO.MUSIC_LOAD_TIMEOUT;
 
         return new Promise((resolve) => {
             // 停止当前音乐
-            if (this.musicHowl) {
-                this.musicHowl.unload();
-                this.musicHowl = null;
-            }
+            this.stopMusic();
 
             const startVolume = options?.fadeIn ? 0 : this.musicVolume;
             let timeoutId: NodeJS.Timeout | null = null;
@@ -151,13 +149,15 @@ export class AudioMixer {
             const finish = (result: { success: boolean; error?: string }) => {
                 if (resolved) return;
                 resolved = true;
+                this.cancelMusicLoad = undefined;
                 cleanup();
                 resolve(result);
             };
+            this.cancelMusicLoad = () => finish({ success: false, error: 'stopped' });
 
             // 设置超时
             timeoutId = setTimeout(() => {
-                console.warn('[AudioMixer] Music load timeout:', url);
+                console.warn('[AudioMixer] Music load timeout');
                 if (this.musicHowl) {
                     this.musicHowl.unload();
                     this.musicHowl = null;
@@ -204,22 +204,25 @@ export class AudioMixer {
                             }
                         }
                     } catch (e) {
-                        console.error('[AudioMixer] Music play start error:', e, url);
+                        console.error('[AudioMixer] Music play start error:', e);
+                        finish({ success: false, error: String(e) });
                     }
-
-                    finish({ success: true });
                 },
                 onloaderror: (_, error) => {
-                    console.error('[AudioMixer] Music load error:', error, url);
+                    if (resolved) return;
+                    console.error('[AudioMixer] Music load error:', error);
                     if (this.musicHowl) {
                         this.musicHowl.unload();
                         this.musicHowl = null;
                     }
                     finish({ success: false, error: String(error) });
                 },
-                onend: () => {
-                    // 音乐播放结束
-                }
+                onplay: () => finish({ success: true }),
+                onend: options?.onEnd,
+                onplayerror: (_, error) => {
+                    if (resolved) options?.onEnd?.();
+                    else finish({ success: false, error: String(error) });
+                },
             });
 
             // 确保开始加载（并在 onload 中触发播放）
@@ -245,6 +248,7 @@ export class AudioMixer {
      * 停止音乐
      */
     stopMusic(): void {
+        this.cancelMusicLoad?.();
         this.musicHowl?.stop();
         this.musicHowl?.unload();
         this.musicHowl = null;
@@ -453,24 +457,18 @@ export class AudioMixer {
      * 自动识别 WAV / MP3 / OGG / 原始 PCM（Gemini TTS）
      * 支持可选电话滤镜（用于夜话台听众热线 Call-In）
      */
-    async playVoice(audioData: ArrayBuffer, options?: { telephone?: boolean }): Promise<void> {
+    async playVoice(audioData: ArrayBuffer, options?: { telephone?: boolean; gapMs?: number }): Promise<void> {
         // 验证音频数据
         if (!audioData || audioData.byteLength < 100) {
             console.warn('[AudioMixer] Invalid audio data, skipping playback');
             return; // 静默跳过，不中断播放流程
         }
 
-        const token = ++this.voiceToken;
+        this.stopVoice();
+        const token = this.voiceToken;
 
-        // 先确保上一个语音完全停止
-        if (this.voiceHowl) {
-            this.voiceHowl.stop();
-            this.voiceHowl.unload();
-            this.voiceHowl = null;
-        }
-
-        // 语音间隔小停顿（200ms）让过渡更自然
-        await new Promise(r => setTimeout(r, 200));
+        // 只在句首留一次呼吸，短反问可以紧接上一句。
+        await new Promise(r => setTimeout(r, options?.gapMs ?? 150));
 
         // 停顿期间若被 stopVoice / 新 playVoice 打断，直接退出
         if (token !== this.voiceToken) {
@@ -510,35 +508,24 @@ export class AudioMixer {
                 const blob = new Blob([blobData], { type: mimeType });
                 const url = URL.createObjectURL(blob);
 
-                // 保存 resolve 以便 stopVoice 可以调用
-                this.voiceResolve = () => {
+                const finish = () => {
+                    if (this.voiceResolve !== finish) return;
+                    this.voiceResolve = null;
                     URL.revokeObjectURL(url);
                     resolve();
                 };
+                this.voiceResolve = finish;
 
                 this.voiceHowl = new Howl({
                     src: [url],
                     format: [howlFormat],
                     volume: this.voiceVolume,
-                    onend: () => {
-                        // 音频播完后增加 300ms 缓冲，防止末尾吞字
-                        setTimeout(() => {
-                            if (token === this.voiceToken) {
-                                this.voiceResolve?.();
-                                this.voiceResolve = null;
-                            }
-                        }, 300);
-                    },
-                    onstop: () => {
-                        this.voiceResolve?.();
-                        this.voiceResolve = null;
-                    },
+                    onend: finish,
+                    onstop: finish,
+                    onplayerror: finish,
                     onloaderror: (_, error) => {
-                        URL.revokeObjectURL(url);
                         console.warn('[AudioMixer] Voice decode failed, skipping:', error);
-                        // 优雅处理：resolve 而不是 reject，避免中断播放流程
-                        this.voiceResolve = null;
-                        resolve();
+                        finish();
                     }
                 });
 
@@ -559,10 +546,10 @@ export class AudioMixer {
             this.voiceHowl.stop(); // 这会触发 onstop 回调
             this.voiceHowl.unload();
             this.voiceHowl = null;
-        } else if (this.voiceResolve) {
-            const done = this.voiceResolve;
+        }
+        if (this.voiceResolve) {
+            this.voiceResolve();
             this.voiceResolve = null;
-            done();
         }
     }
 

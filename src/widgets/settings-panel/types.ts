@@ -1,4 +1,6 @@
-import { IApiSettings } from '@shared/services/storage-service/settings';
+import { IApiSettings, RoleVoiceMap } from '@shared/services/storage-service/settings';
+
+export type SettingFieldValue = string | boolean | number | RoleVoiceMap;
 
 export type TestStatus = "idle" | "testing" | "success" | "error";
 
@@ -15,7 +17,7 @@ export interface SettingsPanelState {
 }
 
 export interface SettingsPanelActions {
-    handleChange: (field: keyof IApiSettings, value: string | boolean | number) => void;
+    handleChange: (field: keyof IApiSettings, value: SettingFieldValue) => void;
     handleSave: () => void;
     handleTest: () => Promise<void>;
     handleFetchModels: () => Promise<void>;

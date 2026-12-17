@@ -2,6 +2,7 @@
  * 禁止列表管理 (v2) - 按电台隔离、动态禁播时长、LRU 软惩罚兜底 + 跨台 2h 曲目短窗
  */
 
+import { artistKey, titleKey } from './music-provider';
 import { getActiveStationId } from '@features/stations/lib/station-store';
 import { getStation, getStationSeedPoolSize } from '@features/stations/lib/station-registry';
 import { StationId } from '@features/stations/lib/station-types';
@@ -150,8 +151,8 @@ export function getProhibitedArtists(stationId?: StationId): string[] {
 export function getArtistLastPlayedAt(artist: string, stationId?: StationId): number {
     const resolved = resolveStationId(stationId);
     const entries = ensureStationInitialized(resolved);
-    const lower = artist.trim().toLowerCase();
-    const found = entries.find(e => e.artist.toLowerCase() === lower);
+    const lower = artistKey(artist);
+    const found = entries.find(e => artistKey(e.artist) === lower);
     return found ? found.timestamp : 0;
 }
 
@@ -166,7 +167,7 @@ export function addProhibitedArtist(artist: string, stationId?: StationId): void
     if (!normalizedArtist) return;
 
     const now = Date.now();
-    const existing = entries.find(entry => entry.artist.toLowerCase() === normalizedArtist.toLowerCase());
+    const existing = entries.find(entry => artistKey(entry.artist) === artistKey(normalizedArtist));
     if (existing) {
         existing.timestamp = now;
     } else {
@@ -189,8 +190,8 @@ export function addProhibitedArtists(artists: string[], stationId?: StationId): 
 
 export function isArtistProhibited(artist: string, stationId?: StationId): boolean {
     const prohibited = getProhibitedArtists(stationId);
-    const lower = artist.trim().toLowerCase();
-    return prohibited.some(item => item.toLowerCase() === lower);
+    const lower = artistKey(artist);
+    return prohibited.some(item => artistKey(item) === lower);
 }
 
 // ================== 跨台 2 小时同曲短窗 ==================
@@ -232,8 +233,8 @@ export function recordGlobalTrack(title: string): void {
     if (!trimmed) return;
     const cutoff = Date.now() - GLOBAL_TRACK_WINDOW_MS;
     globalTracks = ensureGlobalTracks().filter(t => t.timestamp > cutoff);
-    const lower = trimmed.toLowerCase();
-    const existing = globalTracks.find(t => t.title.toLowerCase() === lower);
+    const lower = titleKey(trimmed);
+    const existing = globalTracks.find(t => titleKey(t.title) === lower);
     if (existing) {
         existing.timestamp = Date.now();
     } else {
@@ -247,7 +248,8 @@ export function isTrackRecentlyPlayedGlobally(title: string): boolean {
     if (!trimmed) return false;
     const cutoff = Date.now() - GLOBAL_TRACK_WINDOW_MS;
     const active = ensureGlobalTracks().filter(t => t.timestamp > cutoff);
-    return active.some(t => t.title.toLowerCase() === trimmed);
+    const key = titleKey(trimmed);
+    return active.some(t => titleKey(t.title) === key);
 }
 
 // ================== 多样性分析 ==================

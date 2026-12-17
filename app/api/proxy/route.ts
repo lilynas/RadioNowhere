@@ -22,8 +22,8 @@ export async function POST(request: NextRequest) {
             headers: headers || {},
         };
 
-        if (body && method !== 'GET') {
-            fetchOptions.body = JSON.stringify(body);
+        if (body !== undefined && body !== null && method !== 'GET') {
+            fetchOptions.body = typeof body === 'string' ? body : JSON.stringify(body);
         }
 
         const response = await fetch(url, fetchOptions);

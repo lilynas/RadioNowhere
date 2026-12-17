@@ -11,25 +11,6 @@ export const RADIO = {
     SLOGAN: '无处不在的陪伴',           // 电台口号
 };
 
-// ================== 节目时长配置 ==================
-
-export const SHOW = {
-    MAIN_DURATION: 480,               // 主节目时长 (秒) - 8分钟
-    PREGENERATE_DURATION: 480,        // 预生成节目时长 (秒) - 8分钟
-    DEFAULT_TIMELINE_DURATION: 120,   // 默认时间线时长 (秒)
-};
-
-// ================== 过渡音乐配置 ==================
-
-export const TRANSITION = {
-    MIN_DURATION_MS: 30000,           // 最短过渡时长 (ms) - 30秒
-    MAX_DURATION_MS: 45000,           // 最长过渡时长 (ms) - 45秒
-    MUSIC_VOLUME: 0.5,                // 过渡音乐音量
-    FADE_IN_MS: 2000,                 // 淡入时长 (ms)
-    FADE_OUT_MS: 2000,                // 淡出时长 (ms)
-    SEARCH_QUERIES: ['轻音乐', '钢琴曲', '纯音乐', 'ambient', 'piano'],
-};
-
 // ================== 音频配置 ==================
 
 export const AUDIO = {
@@ -62,13 +43,12 @@ export const AUDIO = {
 
 export const AGENT = {
     // Writer Agent
-    MAX_REACT_LOOPS: 30,              // ReAct 最大循环次数
+    MAX_REACT_LOOPS: 6,               // 单段可选资料查询和修订的总次数
     MAX_PARSE_RETRIES: 3,             // 解析重试次数
     MAX_OUTPUT_TOKENS: 8192,          // AI 最大输出 token 数
 
     // Director Agent
     PRELOAD_BLOCKS_DEFAULT: 5,        // 默认预加载块数（增加到 5 块）
-    HALFWAY_DELAY_MIN_MS: 5000,       // 预生成最小等待时间
 
     // TTS Agent
     MAX_CONCURRENT_TTS: 5,            // TTS 最大并发数（降低以避免 503）

@@ -3,10 +3,12 @@
  * 提供音乐搜索、歌词获取、节目提交等工具
  */
 
-import { searchMusicWithValidation, getLyrics } from '@features/music-search/lib/gd-music-service';
+import type { MusicTrack } from '@features/music-search/lib/music-provider';
+import { searchMusicWithValidation, getLyrics } from '@features/music-search/lib/music-service';
 import { ShowTimeline } from '@shared/types/radio-core';
-import { getRecentConcepts, getRecentSongs, isDuplicateConcept, recordSong } from '@features/history-tracking/lib/history-manager';
-import { analyzeDiversity, addProhibitedArtist, isArtistProhibited } from '@features/music-search/lib/diversity-manager';
+import type { StationId } from '@features/stations/lib/station-types';
+import { getRecentConcepts, getRecentSongs, isSongPlayed, isDuplicateConcept } from '@features/history-tracking/lib/history-manager';
+import { analyzeDiversity, isArtistProhibited } from '@features/music-search/lib/diversity-manager';
 import { fetchNewsroomItems, markNewsBroadcasted } from '@features/real-world/lib/news-client';
 import { fetchRealWeather } from '@features/real-world/lib/weather';
 
@@ -35,10 +37,11 @@ const WRITER_TOOLS_MAP: Record<string, ToolDefinition> = {
     },
     get_lyrics: {
         name: 'get_lyrics',
-        description: '获取歌曲歌词。需要先用 search_music 获取 lyricId。',
+        description: '用备选唱片的 lyric_id 与 source 获取歌词，仅供理解歌曲。',
         parameters: [
             { name: 'song_title', type: 'string', description: '歌曲名称', required: true },
-            { name: 'lyric_id', type: 'string', description: '歌词ID (从 search_music 结果获取)', required: false }
+            { name: 'lyric_id', type: 'string', description: '备选唱片的歌词ID', required: true },
+            { name: 'source', type: 'string', description: '备选唱片的音源', required: true }
         ]
     },
     fetch_news: {
@@ -120,24 +123,25 @@ export interface ToolResult {
 export async function executeToolCall(
     toolName: string,
     args: Record<string, unknown>,
-    parseTimeline: (json: string) => ShowTimeline
+    parseTimeline: (json: string) => ShowTimeline,
+    stationId?: StationId
 ): Promise<ToolResult> {
     try {
         switch (toolName) {
             case 'search_music':
                 return await executeSearchMusic(
                     args.query as string,
-                    args.genre_hint as string | undefined
+                    args.genre_hint as string | undefined, stationId
                 );
 
             case 'get_lyrics':
-                return await executeGetLyrics(args.song_title as string, args.lyric_id as string | undefined);
+                return await executeGetLyrics(args.song_title as string, args.lyric_id as string | undefined, args.source as string | undefined);
 
             case 'fetch_news':
-                return await executeFetchNews(args.count as number | undefined);
+                return await executeFetchNews(args.count as number | undefined, stationId);
 
             case 'check_duplicate':
-                return executeCheckDuplicate(args.concept as string);
+                return executeCheckDuplicate(args.concept as string, stationId);
 
             case 'check_artist_diversity':
                 return executeCheckArtistDiversity(args.artists as string);
@@ -167,37 +171,31 @@ export async function executeToolCall(
 
 // ================== Tool Implementations ==================
 
-async function executeSearchMusic(query: string, genreHint?: string): Promise<ToolResult> {
+async function executeSearchMusic(query: string, genreHint?: string, stationId?: StationId): Promise<ToolResult> {
     try {
         // 随机翻页（1~3页），避免总是只看榜首最热门的几首歌
         const randomPage = Math.floor(Math.random() * 3) + 1;
-        let validatedTracks = await searchMusicWithValidation(query, 8, randomPage);
-        if (validatedTracks.length === 0 && randomPage !== 1) {
-            validatedTracks = await searchMusicWithValidation(query, 8, 1);
+        const options = {
+            signal: AbortSignal.timeout(12_000),
+            accept: (track: MusicTrack) => !isSongPlayed(track.name, stationId)
+                && !track.artist.some(a => isArtistProhibited(a, stationId)),
+            maxUrlChecks: 4,
+        };
+        let filteredTracks = await searchMusicWithValidation(query, 4, randomPage, options);
+        if (filteredTracks.length === 0 && randomPage !== 1 && !options.signal.aborted) {
+            filteredTracks = await searchMusicWithValidation(query, 4, 1, options);
         }
-
-        // 硬过滤：排除已播歌曲 + 24小时禁播列表中的歌手
-        const recentSongs = getRecentSongs();
-        const filteredTracks = validatedTracks.filter(({ track }) => {
-            const songPlayed = recentSongs.some(s =>
-                s.toLowerCase().includes(track.name.toLowerCase()) ||
-                track.name.toLowerCase().includes(s.toLowerCase())
-            );
-            const artistBanned = track.artist.some(a => isArtistProhibited(a));
-            return !songPlayed && !artistBanned;
-        });
 
         // 随机打乱顺序，避免总是选第一首
         const shuffled = [...filteredTracks].sort(() => Math.random() - 0.5);
 
-        const results = shuffled.map(({ track, url }) => ({
+        const results = shuffled.map(({ track }) => ({
             title: track.name,
             artist: track.artist.join(', '),
             album: track.album,
             trackId: track.id,
             id: track.id,
             lyricId: track.lyricId,
-            url: url,
             source: track.source
         }));
 
@@ -226,11 +224,11 @@ async function executeSearchMusic(query: string, genreHint?: string): Promise<To
     }
 }
 
-async function executeGetLyrics(songTitle: string, lyricId?: string): Promise<ToolResult> {
+async function executeGetLyrics(songTitle: string, lyricId?: string, source?: string): Promise<ToolResult> {
     try {
         // 如果提供了 lyricId，直接获取歌词
         if (lyricId) {
-            const lyricsData = await getLyrics(lyricId);
+            const lyricsData = await getLyrics(lyricId, source);
             if (lyricsData) {
                 return {
                     success: true,
@@ -260,11 +258,11 @@ async function executeGetLyrics(songTitle: string, lyricId?: string): Promise<To
 /**
  * 获取实时新闻（服务端 /api/news 聚合 RSS + 按台防复读）
  */
-async function executeFetchNews(count?: number): Promise<ToolResult> {
+async function executeFetchNews(count?: number, stationId?: StationId): Promise<ToolResult> {
     try {
         const maxCount = Math.max(3, Math.min(count || 10, 15));
         const res = await fetchNewsroomItems({
-            category: 'all',
+            category: 'all', stationId,
             limit: maxCount,
             excludeBroadcasted: true,
         });
@@ -274,7 +272,7 @@ async function executeFetchNews(count?: number): Promise<ToolResult> {
         }
 
         // 标记前几条为已下发，避免同日反复播报
-        markNewsBroadcasted(res.items.slice(0, 5).map(i => i.id));
+        markNewsBroadcasted(res.items.slice(0, 5).map(i => i.id), stationId);
 
         return {
             success: true,
@@ -413,15 +411,15 @@ async function executeFetchWeather(city?: string): Promise<ToolResult> {
     };
 }
 
-function executeCheckDuplicate(concept: string): ToolResult {
-    const isDuplicate = isDuplicateConcept(concept);
-    const recentConcepts = getRecentConcepts();
+function executeCheckDuplicate(concept: string, stationId?: StationId): ToolResult {
+    const isDuplicate = isDuplicateConcept(concept, stationId);
+    const recentConcepts = getRecentConcepts(stationId);
 
     return {
         success: true,
         data: {
             isDuplicate,
-            recentConcepts: recentConcepts.slice(0, 5),
+            recentConcepts: recentConcepts.slice(-5),
             suggestion: isDuplicate
                 ? '该概念与近期节目雷同，请换一个不同的方向'
                 : '概念独特，可以继续'
@@ -443,27 +441,6 @@ function executeSubmitShow(
                 success: false,
                 error: 'Timeline 缺少必要字段: id, blocks 必须存在且 blocks 不能为空'
             };
-        }
-
-        // 记录使用的歌曲（预记录，避免后续重复选曲）
-        for (const block of timeline.blocks) {
-            if (block.type === 'music' && block.search) {
-                recordSong(block.search, block.artist);
-
-                if (block.artist) {
-                    for (const artistName of block.artist.split(/[,/&]/)) {
-                        const trimmed = artistName.trim();
-                        if (trimmed) addProhibitedArtist(trimmed);
-                    }
-                } else {
-                    // 兜底：从搜索词中提取歌手名
-                    const parts = block.search.split(' - ');
-                    if (parts.length === 2) {
-                        const artistName = parts[0].trim();
-                        addProhibitedArtist(artistName);
-                    }
-                }
-            }
         }
 
         return {
@@ -537,18 +514,18 @@ function executeCheckArtistDiversity(artistsParam: string): ToolResult {
 /**
  * 获取历史上下文（用于 System Prompt）
  */
-export function getHistoryContext(): string {
-    const recentConcepts = getRecentConcepts();
-    const recentSongs = getRecentSongs();
+export function getHistoryContext(stationId?: StationId): string {
+    const recentConcepts = getRecentConcepts(stationId);
+    const recentSongs = getRecentSongs(stationId);
 
     let context = '';
 
     if (recentConcepts.length > 0) {
-        context += `\n## 近期节目（请避免雷同）\n${recentConcepts.slice(0, 5).map(c => `- ${c}`).join('\n')}\n`;
+        context += `\n## 近期节目（请避免雷同）\n${recentConcepts.slice(-5).map(c => `- ${c}`).join('\n')}\n`;
     }
 
     if (recentSongs.length > 0) {
-        context += `\n## 近期播放歌曲（请勿重复）\n${recentSongs.slice(0, 10).map(s => `- ${s}`).join('\n')}\n`;
+        context += `\n## 近期播放歌曲（请勿重复）\n${recentSongs.slice(-10).map(s => `- ${s}`).join('\n')}\n`;
     }
 
     return context;

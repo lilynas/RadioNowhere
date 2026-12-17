@@ -5,6 +5,7 @@ import { directorAgent } from '@features/agents/lib/director-agent';
 import { audioMixer } from '@shared/services/audio-service/mixer';
 import { radioMonitor, AgentStatus, ScriptEvent, LogEvent } from '@shared/services/monitor-service';
 import { ShowTimeline } from '@shared/types/radio-core';
+import { UI } from '@shared/utils/constants';
 import { mailQueue } from '@features/feedback/lib/mail-queue';
 import { ExtendedBlock, RadioPlayerState, RadioPlayerActions } from '../types';
 
@@ -31,11 +32,7 @@ export function useRadioPlayer(): RadioPlayerState & RadioPlayerActions & {
     const [isConnected, setIsConnected] = useState(false);
 
     const timelineScrollRef = useRef<HTMLDivElement>(null);
-    const currentBlockIdRef = useRef<string | null>(null);
-
-    useEffect(() => {
-        currentBlockIdRef.current = currentBlockId;
-    }, [currentBlockId]);
+    const currentShowIdRef = useRef<string | null>(null);
 
     // 监听逻辑
     useEffect(() => {
@@ -45,7 +42,6 @@ export function useRadioPlayer(): RadioPlayerState & RadioPlayerActions & {
 
         const cleanupScript = radioMonitor.on('script', (data: ScriptEvent) => {
             setCurrentScript(data);
-            currentBlockIdRef.current = data.blockId;
             setCurrentBlockId(data.blockId);
 
             const trackName = data.musicMeta?.trackName;
@@ -64,41 +60,20 @@ export function useRadioPlayer(): RadioPlayerState & RadioPlayerActions & {
         });
 
         const cleanupTimeline = radioMonitor.on('timeline', (data: ShowTimeline) => {
+            if (data.id !== currentShowIdRef.current) {
+                currentShowIdRef.current = data.id;
+                setCurrentBlockId(null);
+            }
+            const newBlocks = data.blocks.map(block => ({
+                ...block, showId: data.id, isHistory: false, showTitle: data.title,
+                estimatedDuration: data.estimatedDuration,
+            }));
             setTimeline(prev => {
-                const activeBlockId = currentBlockIdRef.current;
-                const prevWithHistory = prev.map(block => {
-                    if (!activeBlockId) {
-                        return {
-                            ...block,
-                            isHistory: true
-                        };
-                    }
-
-                    if (block.id === activeBlockId) {
-                        return {
-                            ...block,
-                            isHistory: false
-                        };
-                    }
-
-                    return {
-                        ...block,
-                        isHistory: true
-                    };
-                });
-                const newBlocks = data.blocks.map(block => ({
-                    ...block,
-                    isHistory: false,
-                    showTitle: data.title
-                }));
-                const historyLimit = 60;
-                const combined = [...prevWithHistory, ...newBlocks].slice(-historyLimit);
-                return combined;
+                // 续写、切台恢复都用原节目 ID，不能让上一版台本重复占位或截断长节目。
+                const history = prev.filter(block => block.showId !== data.id)
+                    .slice(-UI.TIMELINE_HISTORY_LIMIT).map(block => ({ ...block, isHistory: true }));
+                return [...history, ...newBlocks];
             });
-            // Reset currentBlockId when new timeline arrives to prevent ID conflicts
-            // The correct block ID will be set by the next 'script' event
-            currentBlockIdRef.current = null;
-            setCurrentBlockId(null);
         });
 
         const cleanupLogs = radioMonitor.on('log', (data: LogEvent) => {

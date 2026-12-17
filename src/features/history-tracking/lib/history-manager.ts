@@ -3,6 +3,7 @@
  * 支持 v1 旧数据自动迁移至 nowhere 电台
  */
 
+import { titleKey } from '@features/music-search/lib/music-provider';
 import { HISTORY } from '@shared/utils/constants';
 import { getActiveStationId } from '@features/stations/lib/station-store';
 import { StationId } from '@features/stations/lib/station-types';
@@ -15,6 +16,7 @@ export interface ShowRecord {
     concept: string;
     style: string;
     hosts: string[];
+    angle?: string;
 }
 
 export interface SongRecord {
@@ -127,7 +129,8 @@ export function recordShow(
     concept: string,
     style: string,
     hosts: string[] = [],
-    stationId?: StationId
+    stationId?: StationId,
+    angle?: string
 ): void {
     const resolved = resolveStationId(stationId);
     const h = cleanupHistory(resolved);
@@ -136,7 +139,8 @@ export function recordShow(
         timestamp: Date.now(),
         concept,
         style,
-        hosts
+        hosts,
+        angle
     });
 
     if (h.recentShows.length > MAX_RECENT_SHOWS) {
@@ -156,7 +160,7 @@ export function recordSong(
     const h = cleanupHistory(resolved);
 
     const exists = h.recentSongs.some(
-        s => s.title.toLowerCase() === songTitle.toLowerCase()
+        s => titleKey(s.title) === titleKey(songTitle)
     );
 
     if (!exists) {
@@ -205,12 +209,8 @@ export function isSongPlayed(songTitle: string, stationId?: StationId): boolean 
 
     const resolved = resolveStationId(stationId);
     const h = cleanupHistory(resolved);
-    const lower = songTitle.toLowerCase();
-
-    return h.recentSongs.some(song =>
-        song.title.toLowerCase().includes(lower) ||
-        lower.includes(song.title.toLowerCase())
-    );
+    const key = titleKey(songTitle);
+    return h.recentSongs.some(song => titleKey(song.title) === key);
 }
 
 export function getRecentConcepts(stationId?: StationId): string[] {

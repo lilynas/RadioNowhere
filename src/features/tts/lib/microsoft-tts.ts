@@ -5,6 +5,7 @@
  */
 
 import { getSettings } from '@shared/services/storage-service/settings';
+import { ALL_VOICES, VoiceName } from '@shared/types/radio-core';
 import { apiFetch } from '@shared/services/ai-service';
 import { radioMonitor } from '@shared/services/monitor-service';
 import { getMicrosoftFullVoiceName } from './voice-provider';
@@ -61,6 +62,18 @@ export function getReadAloudVoiceName(voiceName: string): string {
     const fullMatch = trimmed.match(/\(([a-z]{2,3}-[A-Z]{2,4}),\s*([^)]+)\)/i);
     if (fullMatch) {
         return `${fullMatch[1]}-${fullMatch[2].trim()}`;
+    }
+
+    // 内置演员使用 Gemini ID，不能让不同的角色都回落到默认晓晓。
+    const builtIn = ALL_VOICES[trimmed as VoiceName];
+    if (builtIn) {
+        const voices: Record<string, string> = {
+            Charon: 'Yunyang', Sadachbia: 'Yunjian', Gacrux: 'Yunyang',
+            Rasalgethi: 'Yunxi', Laomedeia: 'Xiaoyi', Iapetus: 'Yunjian',
+            Leda: 'Xiaoyi', Puck: 'Yunxi', Kore: 'Xiaoxiao',
+        };
+        const name = voices[trimmed] ?? (builtIn.gender === 'male' ? 'Yunxi' : 'Xiaoxiao');
+        return `zh-CN-${name}Neural`;
     }
 
     // 3. 通过本地微软音色表反查完整名再转换

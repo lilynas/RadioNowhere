@@ -5,7 +5,7 @@
 
 import { audioMixer } from '@shared/services/audio-service/mixer';
 import { radioMonitor } from '@shared/services/monitor-service';
-import { DirectorState } from './director-types';
+import { cancelMusicRequests, DirectorState } from './director-types';
 
 /**
  * 暂停节目
@@ -37,6 +37,7 @@ export function skipToNext(state: DirectorState): void {
     const nextIndex = state.context.currentBlockIndex + 1;
 
     if (nextIndex < timeline.blocks.length) {
+        cancelMusicRequests(state);
         state.skipRequested = true;
         state.targetBlockIndex = nextIndex;
         audioMixer.stopAll();
@@ -53,6 +54,7 @@ export function skipToPrevious(state: DirectorState): void {
     const prevIndex = state.context.currentBlockIndex - 1;
 
     if (prevIndex >= 0) {
+        cancelMusicRequests(state);
         state.skipRequested = true;
         state.targetBlockIndex = prevIndex;
         audioMixer.stopAll();
@@ -78,6 +80,7 @@ export function skipToBlock(state: DirectorState, index: number): void {
         // 这里使用 index - 1，因为 executeTimeline 中会在检测到 skipRequested 后设置为 targetBlockIndex
         state.context.currentBlockIndex = Math.max(0, index - 1);
 
+        cancelMusicRequests(state);
         state.skipRequested = true;
         state.targetBlockIndex = index;
 

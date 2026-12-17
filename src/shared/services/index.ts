@@ -17,6 +17,6 @@ export {
     DEFAULT_SETTINGS,
     TTS_VOICES,
 } from './storage-service/settings';
-export type { IApiSettings, ApiType, TTSProvider } from './storage-service/settings';
+export type { IApiSettings, ApiType, TTSProvider, RoleVoiceMap } from './storage-service/settings';
 
 export { hasSession, getSession, clearSession } from './storage-service/session';

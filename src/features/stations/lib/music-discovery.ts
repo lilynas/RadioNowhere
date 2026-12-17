@@ -18,8 +18,6 @@ import { StationConfig, StationShift } from './station-types';
 export interface MusicCandidate {
     artist: string;
     bucket: string;
-    era: string;
-    region: string;
     usedLruFallback: boolean;
 }
 
@@ -32,6 +30,8 @@ export interface DiversityStats {
 
 export interface CandidatePoolOptions {
     count?: number;
+    /** 本期选题对应的子流派，避免在一期里横跨整台曲库 */
+    buckets?: readonly string[];
     /** 近期已播子流派桶（用于测试或内存模拟；不传则从 history-manager 读取） */
     recentBuckets?: string[];
     /** 自定义判定禁播（用于离线模拟测试） */
@@ -84,20 +84,21 @@ export function buildCandidatePool(
         bucketCounts.set(b, (bucketCounts.get(b) || 0) + 1);
     }
 
-    const bucketNames = Object.keys(profile.seedBuckets);
+    const bucketNames = options?.buckets ?? Object.keys(profile.seedBuckets);
     const chosenArtists = new Set<string>();
     const chosenBucketsInRound = new Map<string, number>();
     const candidates: MusicCandidate[] = [];
 
-    const eras = profile.eras.length > 0 ? profile.eras : ['经典'];
-    const regions = profile.regions.length > 0 ? profile.regions : ['全球'];
+    const freshNames = new Set(bucketNames.flatMap(name => profile.seedBuckets[name] ?? [])
+        .filter(artist => !isProhibited(artist)).map(artist => artist.toLowerCase()));
 
     for (let i = 0; i < targetCount; i++) {
         // 1. 计算桶权重：1 / (1 + 历史出现次数 + 本轮已选次数 * 2)
         const weightedBuckets = bucketNames
             .map(bucket => {
                 const artists = profile.seedBuckets[bucket] || [];
-                const remaining = artists.filter(a => !chosenArtists.has(a.toLowerCase()));
+                const remaining = artists.filter(a => !chosenArtists.has(a.toLowerCase())
+                    && (!freshNames.size || freshNames.has(a.toLowerCase())));
                 if (remaining.length === 0) return null;
                 const histCount = bucketCounts.get(bucket) || 0;
                 const roundCount = chosenBucketsInRound.get(bucket) || 0;
@@ -114,7 +115,7 @@ export function buildCandidatePool(
         const bucketArtists = (profile.seedBuckets[pickedBucket] || [])
             .filter(a => !chosenArtists.has(a.toLowerCase()));
 
-        const fresh = bucketArtists.filter(a => !isProhibited(a));
+        const fresh = bucketArtists.filter(a => freshNames.has(a.toLowerCase()));
         let selectedArtist: string;
         let usedLruFallback = false;
 
@@ -133,37 +134,17 @@ export function buildCandidatePool(
         }
 
         chosenArtists.add(selectedArtist.toLowerCase());
+        freshNames.delete(selectedArtist.toLowerCase());
         chosenBucketsInRound.set(pickedBucket, (chosenBucketsInRound.get(pickedBucket) || 0) + 1);
 
         candidates.push({
             artist: selectedArtist,
             bucket: pickedBucket,
-            era: eras[Math.floor(rng() * eras.length)],
-            region: regions[Math.floor(rng() * regions.length)],
             usedLruFallback,
         });
     }
 
     return candidates;
-}
-
-/**
- * 格式化候选池 Prompt 片段（注入 WriterAgent）
- */
-export function formatCandidatePoolForPrompt(station: StationConfig, candidates: MusicCandidate[]): string {
-    if (candidates.length === 0) return '';
-
-    const lines = [
-        `## 🎯 ${station.frequency} ${station.name} 本期候选艺人池（严格限定）`,
-        '本期所有音乐块请**仅从以下候选艺人中选择**，并用 `search_music` 检索真实可播放曲目（尽量覆盖不同子流派）：',
-        ...candidates.map((c, idx) =>
-            `${idx + 1}. **${c.artist}**（子流派：${c.bucket}｜参考年代：${c.era}｜地域：${c.region}）`
-        ),
-        '',
-        '⚠️ 严禁脱离上述候选池自行推荐流行榜单熟脸歌手。'
-    ];
-
-    return lines.join('\n');
 }
 
 /**

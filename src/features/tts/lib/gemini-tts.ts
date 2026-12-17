@@ -5,7 +5,7 @@
 
 import { getSettings } from '@shared/services/storage-service/settings';
 import { buildVertexUrl, apiFetch } from '@shared/services/ai-service';
-import { TTSRequest, MoodType } from '@shared/types/radio-core';
+import { TTSRequest, ScriptLine } from '@shared/types/radio-core';
 import { buildStylePrompt, isStandardSpeaker } from './style-prompt-builder';
 
 // ================== Types ==================
@@ -107,7 +107,7 @@ ${request.text}`;
  * 合并多句话为一个文本，保持自然停顿
  */
 export async function callGeminiSingleSpeakerBatchApi(
-    scripts: Array<{ speaker: string; text: string; mood?: MoodType }>,
+    scripts: ScriptLine[],
     speakerMap: Map<string, string>,
     context: GeminiTtsContext
 ): Promise<ArrayBuffer> {
@@ -121,7 +121,7 @@ export async function callGeminiSingleSpeakerBatchApi(
     const speakerId = scripts[0].speaker;
     const stylePrompt = buildStylePrompt(
         isStandardSpeaker(speakerId) ? speakerId : 'host1',
-        scripts[0].mood
+        scripts[0].mood, scripts[0].voiceStyle
     );
 
     const body = {
@@ -144,7 +144,7 @@ export async function callGeminiSingleSpeakerBatchApi(
  * 使用 multiSpeakerVoiceConfig 配置
  */
 export async function callGeminiMultiSpeakerBatchApi(
-    scripts: Array<{ speaker: string; text: string }>,
+    scripts: ScriptLine[],
     speakerMap: Map<string, string>,
     context: GeminiTtsContext
 ): Promise<ArrayBuffer> {
@@ -155,6 +155,16 @@ export async function callGeminiMultiSpeakerBatchApi(
     const conversationText = scripts
         .map(s => `${s.speaker}: ${s.text}`)
         .join('\n');
+    const castNotes = Array.from(speakerMap.keys()).map(speaker => {
+        const line = scripts.find(s => s.speaker === speaker);
+        return `${speaker} — ${line?.voiceStyle || ''} ${line?.mood || ''}`;
+    }).join('\n');
+    const performance = `用普通话演播这场正在进行的电台对话。只说 TRANSCRIPT 中的台词。
+各人保留自己的说话习惯。听清对方的语气再接话，短反问可以紧跟上句，犹豫处给一点空隙，不要每句都匀速收尾。
+${castNotes}
+
+TRANSCRIPT
+${conversationText}`;
 
     const speakerVoiceConfigs = Array.from(speakerMap.entries())
         .slice(0, 2)
@@ -166,7 +176,7 @@ export async function callGeminiMultiSpeakerBatchApi(
         }));
 
     const body = {
-        contents: [{ role: "user", parts: [{ text: `TTS the following conversation:\n${conversationText}` }] }],
+        contents: [{ role: "user", parts: [{ text: performance }] }],
         generationConfig: {
             responseModalities: ['AUDIO'],
             speechConfig: {

@@ -20,6 +20,8 @@ import * as GeminiTts from './gemini-tts';
 import * as MicrosoftTts from './microsoft-tts';
 import * as OpenAiTts from './openai-tts';
 import * as FishTts from './fish-tts';
+import * as AzureTts from './azure-tts';
+import * as Chirp3Tts from './chirp3-tts';
 import { Cast } from '@features/content/lib/cast-system';
 
 // ================== Constants ==================
@@ -53,7 +55,12 @@ export class TTSAgent {
     }
 
     // ================== Context for modules ==================
-    private ttsContext: GeminiTts.GeminiTtsContext & MicrosoftTts.MicrosoftTtsContext & OpenAiTts.OpenAiTtsContext & FishTts.FishTtsContext = {
+    private ttsContext: GeminiTts.GeminiTtsContext
+        & MicrosoftTts.MicrosoftTtsContext
+        & OpenAiTts.OpenAiTtsContext
+        & FishTts.FishTtsContext
+        & AzureTts.AzureTtsContext
+        & Chirp3Tts.Chirp3TtsContext = {
         createController: () => {
             const controller = new AbortController();
             if (this.isAborted) {
@@ -134,14 +141,15 @@ export class TTSAgent {
 
     // ================== Voice Resolution ==================
 
-    private getVoiceForSpeaker(speaker: SpeakerId | string): { voiceName: string; description: string } {
+    private getVoiceForSpeaker(speaker: SpeakerId | string): { voiceName: string; description: string; roleName?: string } {
         // 1. 优先从当前演员阵容获取
         if (this.activeCast) {
             const member = this.activeCast.members.find(m => m.roleId === speaker);
             if (member) {
                 return {
                     voiceName: member.voiceName,
-                    description: `${member.roleName} (${member.personality})`
+                    description: `${member.roleName} (${member.personality})`,
+                    roleName: member.roleName,
                 };
             }
         }
@@ -189,11 +197,12 @@ export class TTSAgent {
             customStyle?: string;
             priority?: number;
             voiceName?: string;
+            roleName?: string;
         }
     ): Promise<TTSResult> {
-        const voiceInfo = options?.voiceName
-            ? { voiceName: options.voiceName, description: 'AI-specified' }
-            : this.getVoiceForSpeaker(speaker);
+        const speakerVoiceInfo = this.getVoiceForSpeaker(speaker);
+        const voiceName = options?.voiceName || speakerVoiceInfo.voiceName;
+        const roleName = options?.roleName || speakerVoiceInfo.roleName;
 
         const speakerId = isStandardSpeaker(speaker) ? speaker : 'host1';
         const stylePrompt = buildStylePrompt(speakerId, options?.mood, options?.customStyle);
@@ -201,7 +210,9 @@ export class TTSAgent {
         const request: TTSRequest = {
             id: `tts-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
             text,
-            voiceName: voiceInfo.voiceName,
+            voiceName,
+            speaker,
+            roleName,
             stylePrompt,
             priority: options?.priority || 5
         };
@@ -215,9 +226,12 @@ export class TTSAgent {
     async generateBatchedSpeech(
         scripts: Array<{
             speaker: string;
+            roleName?: string;
             text: string;
             voiceName?: string;
+            voiceStyle?: string;
             mood?: MoodType;
+            pause?: number;
         }>
     ): Promise<TTSResult> {
         if (scripts.length === 0) {
@@ -225,21 +239,27 @@ export class TTSAgent {
         }
 
         const settings = getSettings();
-        if (settings.ttsProvider !== 'gemini') {
-            return { id: 'not-gemini', success: false, error: 'Batched speech only supports Gemini' };
+        if (settings.ttsProvider !== 'gemini' && settings.ttsProvider !== 'azure') {
+            return { id: 'batch-unsupported', success: false, error: 'Batched speech only supports Gemini and Azure' };
         }
 
         // 建立说话者到音色的映射
         const speakerMap = new Map<string, string>();
-        for (const script of scripts) {
+        const enrichedScripts = scripts.map(script => {
+            const speakerInfo = this.getVoiceForSpeaker(script.speaker);
+            const resolvedVoiceName = script.voiceName || speakerInfo.voiceName;
             if (!speakerMap.has(script.speaker)) {
-                const voiceName = script.voiceName || this.getVoiceForSpeaker(script.speaker).voiceName;
-                speakerMap.set(script.speaker, voiceName);
+                speakerMap.set(script.speaker, resolvedVoiceName);
             }
-        }
+            return {
+                ...script,
+                voiceName: resolvedVoiceName,
+                roleName: script.roleName || speakerInfo.roleName,
+            };
+        });
 
         const uniqueSpeakers = speakerMap.size;
-        radioMonitor.log('TTS', `Batched TTS: ${scripts.length} lines, ${uniqueSpeakers} speaker(s)`, 'info');
+        radioMonitor.log('TTS', `Batched TTS (${settings.ttsProvider}): ${scripts.length} lines, ${uniqueSpeakers} speaker(s)`, 'info');
 
         let acquired = false;
         try {
@@ -247,10 +267,12 @@ export class TTSAgent {
             acquired = true;
 
             let audioData: ArrayBuffer;
-            if (uniqueSpeakers === 1) {
-                audioData = await GeminiTts.callGeminiSingleSpeakerBatchApi(scripts, speakerMap, this.ttsContext);
+            if (settings.ttsProvider === 'azure') {
+                audioData = await this.executeAzureBatchWithRetry(enrichedScripts);
+            } else if (uniqueSpeakers === 1) {
+                audioData = await GeminiTts.callGeminiSingleSpeakerBatchApi(enrichedScripts, speakerMap, this.ttsContext);
             } else {
-                audioData = await GeminiTts.callGeminiMultiSpeakerBatchApi(scripts, speakerMap, this.ttsContext);
+                audioData = await GeminiTts.callGeminiMultiSpeakerBatchApi(enrichedScripts, speakerMap, this.ttsContext);
             }
 
             radioMonitor.updateStatus('TTS', 'READY', 'Batched TTS complete');
@@ -274,6 +296,36 @@ export class TTSAgent {
                 this.releaseSlot();
             }
         }
+    }
+
+    private async executeAzureBatchWithRetry(
+        scripts: AzureTts.AzureBatchScriptItem[]
+    ): Promise<ArrayBuffer> {
+        let lastError: Error | null = null;
+        for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+            if (this.isAborted) {
+                throw createAbortError();
+            }
+            try {
+                return await AzureTts.callAzureBatchTTSApi(scripts, this.ttsContext);
+            } catch (error) {
+                lastError = error as Error;
+                if (lastError.name === 'AbortError' || this.isAborted) {
+                    throw lastError;
+                }
+                const isRateLimited = lastError.message.includes('429');
+                const isAuthError = lastError.message.includes('401') || lastError.message.includes('403');
+                if (isAuthError || attempt >= MAX_RETRIES - 1) {
+                    throw lastError;
+                }
+                const delayMs = isRateLimited
+                    ? Math.max(RETRY_DELAY_MS * (attempt + 1), 3500)
+                    : RETRY_DELAY_MS * (attempt + 1);
+                radioMonitor.log('TTS', `Azure batch attempt ${attempt + 1} failed, retrying in ${delayMs}ms: ${lastError.message}`, 'warn');
+                await this.delay(delayMs);
+            }
+        }
+        throw lastError || new Error('Azure batch TTS failed');
     }
 
     // ================== Request Processing ==================
@@ -321,7 +373,11 @@ export class TTSAgent {
                     }
                     radioMonitor.log('TTS', `Attempt ${attempt + 1} failed: ${error}`, 'warn');
                     if (attempt < MAX_RETRIES - 1) {
-                        await this.delay(RETRY_DELAY_MS * (attempt + 1));
+                        const isRateLimited = lastError.message.includes('429');
+                        const backoffMs = isRateLimited
+                            ? Math.max(RETRY_DELAY_MS * (attempt + 1), 3500)
+                            : RETRY_DELAY_MS * (attempt + 1);
+                        await this.delay(backoffMs);
                     }
                 }
             }
@@ -339,6 +395,14 @@ export class TTSAgent {
 
     private async callTTSApi(request: TTSRequest): Promise<ArrayBuffer> {
         const settings = getSettings();
+
+        if (settings.ttsProvider === 'azure') {
+            return AzureTts.callAzureTTSApi(request, this.ttsContext);
+        }
+
+        if (settings.ttsProvider === 'chirp3') {
+            return Chirp3Tts.callChirp3TTSApi(request, this.ttsContext);
+        }
 
         if (settings.ttsProvider === 'fish') {
             return FishTts.callFishTTSApi(request.text, request.voiceName, this.ttsContext);
@@ -370,7 +434,33 @@ export class TTSAgent {
     // ================== Utilities ==================
 
     private getCacheKey(request: TTSRequest): string {
-        return `${request.voiceName}-${request.text}-${request.stylePrompt}`;
+        const settings = getSettings();
+        const provider = settings.ttsProvider;
+
+        if (provider === 'azure') {
+            const voice = AzureTts.resolveAzureVoice({
+                requestedVoice: request.voiceName,
+                speaker: request.speaker,
+                roleName: request.roleName,
+                defaultVoice: settings.azureTtsVoice,
+                voiceMap: settings.azureTtsVoiceMap,
+            });
+            return `azure:${voice}:${settings.azureTtsRate}:${settings.azureTtsPitch}:${request.text}`;
+        }
+
+        if (provider === 'chirp3') {
+            const voice = Chirp3Tts.resolveChirp3Voice({
+                requestedVoice: request.voiceName,
+                speaker: request.speaker,
+                roleName: request.roleName,
+                locale: settings.chirp3TtsLocale,
+                defaultVoice: settings.chirp3TtsVoice,
+                voiceMap: settings.chirp3TtsVoiceMap,
+            });
+            return `chirp3:${voice.name}:${settings.chirp3TtsSpeakingRate}:${request.text}`;
+        }
+
+        return `${provider}:${request.voiceName}-${request.text}-${request.stylePrompt}`;
     }
 
     private delay(ms: number): Promise<void> {

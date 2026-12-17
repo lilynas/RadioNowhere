@@ -5,10 +5,10 @@
 import {
     ShowTimeline,
     TimelineBlock,
-    PlayerState
+    PlayerState,
+    MusicBlock
 } from '@shared/types/radio-core';
-import { Cast } from '@features/content/lib/cast-system';
-import { IGDMusicTrack } from '@features/music-search/lib/gd-music-service';
+import type { MusicTrack } from '@features/music-search/lib/music-provider';
 
 /**
  * 执行上下文 - 当前节目的状态
@@ -39,19 +39,21 @@ export interface DirectorState {
 
     // 缓存
     preparedAudio: Map<string, ArrayBuffer>;
-    musicCache: Map<string, IGDMusicTrack>;
-    musicUrlCache: Map<string, { url: string; cachedAt: number }>;
-    musicDataCache: Map<string, Blob>;
-    musicCoverCache: Map<string, string>;  // search keyword -> cover URL
+    musicCache: Map<string, MusicTrack>;
+    musicReadyUntil: Map<string, number>;
+    musicAbort: AbortController;
     isPreparing: Set<string>;
+}
 
-    // 双缓冲
-    nextTimeline: ShowTimeline | null;
-    pendingCast: Cast | null;
-    isPreparingNext: boolean;
+export function cancelMusicRequests(state: DirectorState) {
+    state.musicAbort.abort();
+    state.musicAbort = new AbortController();
+}
 
-    // 常量
-    MUSIC_URL_TTL_MS: number;
+export function musicBlockKey(block: MusicBlock): string {
+    const source = block.track?.source ?? block.source;
+    const id = block.track?.id ?? block.trackId;
+    return source && id ? source + ':' + id : 'search:' + block.search;
 }
 
 /**
@@ -66,13 +68,8 @@ export function createDefaultState(): DirectorState {
         targetBlockIndex: -1,
         preparedAudio: new Map(),
         musicCache: new Map(),
-        musicUrlCache: new Map(),
-        musicDataCache: new Map(),
-        musicCoverCache: new Map(),
+        musicReadyUntil: new Map(),
+        musicAbort: new AbortController(),
         isPreparing: new Set(),
-        nextTimeline: null,
-        pendingCast: null,
-        isPreparingNext: false,
-        MUSIC_URL_TTL_MS: 20 * 60 * 1000
     };
 }

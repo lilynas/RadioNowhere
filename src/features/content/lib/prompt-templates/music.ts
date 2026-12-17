@@ -1,28 +1,7 @@
 import { PromptTemplateContext, getBasePrompt } from './base';
 
 export function getMusicPrompt(context: PromptTemplateContext): string {
-    const musicSection = `
-## 🎵 音乐专题专项要求
-1. 主线是“为什么推荐这首歌/这位歌手”，不是单纯报歌单。
-2. 介绍音乐时要连接情绪、时代或场景。
-3. 至少给出 2 次“讲解 → 放歌 → 回收点评”的闭环。
-
-## ✅ 正面示例
-- 主持人先讲某首歌诞生背景，再解释它为何适合当前时段。
-- 放歌后回到对话，补充歌词意象或编曲亮点。
-
-## ❌ 反面示例
-- 连续报歌名，不讲关联理由。
-- 把音乐段塞满，talk 段只剩一句过场。
-- 所有推荐都来自同类艺人，缺乏多样性。
-
-## 🧾 密度要求
-- 全期口播总句数建议 8-12 句以上。
-- 每次放歌前后至少各 1 句解释，避免“无理由切歌”。
-`.trim();
-
-    return getBasePrompt({
-        ...context,
-        extraSections: [...(context.extraSections || []), musicSection]
-    });
+    const style = `选曲要有顺序。先用最容易听出来的一首把问题摆明，接着换一个角度，挑一首让先前判断站不住的，最后回到最初那个声音。
+每首之前说清为什么现在想放它，歌后先接上刚才的悬念。串场可以是争论、一次小实验或一段个人联想。别首首套同一句报幕，也别把子流派标签当成某首录音的事实。`;
+    return getBasePrompt({ ...context, extraSections: [...(context.extraSections || []), style] });
 }

@@ -49,6 +49,8 @@ export default function RadioPlayer() {
     const [isSubtitleExpanded, setIsSubtitleExpanded] = React.useState(false);
     const [likedTrackKey, setLikedTrackKey] = React.useState<string | null>(null);
 
+    const currentBlock = timeline.find(block => block.id === currentBlockId && !block.isHistory);
+    const currentBucket = currentBlock?.type === 'music' ? currentBlock.bucket : undefined;
     const currentArtist = currentScript?.musicMeta?.artist;
     const currentTrackKey = currentScript?.musicMeta
         ? `${currentScript.musicMeta.trackName}-${currentScript.musicMeta.artist}`
@@ -59,6 +61,7 @@ export default function RadioPlayer() {
         if (!currentTrackKey) return;
         recordStationFeedback(getActiveStationId(), {
             artist: currentArtist,
+            bucket: currentBucket,
             delta: 1,
         });
         setLikedTrackKey(currentTrackKey);
@@ -68,6 +71,7 @@ export default function RadioPlayer() {
         if (currentArtist) {
             recordStationFeedback(getActiveStationId(), {
                 artist: currentArtist,
+                bucket: currentBucket,
                 delta: -1,
             });
         }

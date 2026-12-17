@@ -4,6 +4,7 @@ import React from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, Save, Zap, CheckCircle, Loader2 } from "lucide-react";
 
+import MusicSettings from "./ui/MusicSettings";
 import { useSettingsPanel } from "./hooks/useSettingsPanel";
 import { APISettings, TTSSettings, PreloadSettings, UserPreferenceSettings } from "./ui";
 
@@ -88,6 +89,8 @@ export default function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
                                 onSettingChange={handleChange}
                                 onTtsTest={handleTtsTest}
                             />
+
+                            <MusicSettings settings={settings} onSettingChange={handleChange} />
 
                             {/* Preload Settings */}
                             <PreloadSettings

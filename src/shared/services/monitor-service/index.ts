@@ -3,6 +3,7 @@
  * 负责收集来自各个 Agent 的状态，并分发给订阅的 UI 界面
  */
 
+import type { MusicTrack } from '@features/music-search/lib/music-provider';
 import { ShowTimeline } from '@shared/types/radio-core';
 
 export type AgentType = 'DIRECTOR' | 'WRITER' | 'TTS' | 'MIXER';
@@ -18,6 +19,9 @@ export interface MusicMeta {
     artist: string;
     album: string;
     coverUrl?: string;
+    source?: string;
+    trackId?: string;
+    licenseUrl?: string;
 }
 
 export interface BatchScriptLine {
@@ -129,7 +133,7 @@ class RadioMonitor {
     /**
      * 发出音乐播放事件（带元数据）
      */
-    emitMusicScript(trackName: string, artist: string, album: string, coverUrl: string | null, blockId: string): void {
+    emitMusicScript(trackName: string, artist: string, album: string, coverUrl: string | null, blockId: string, track?: MusicTrack): void {
         const data: ScriptEvent = {
             speaker: 'music',
             text: trackName,
@@ -138,7 +142,8 @@ class RadioMonitor {
                 trackName,
                 artist,
                 album,
-                coverUrl: coverUrl || undefined
+                coverUrl: coverUrl || undefined,
+                source: track?.source, trackId: track?.id, licenseUrl: track?.licenseUrl,
             }
         };
         this.emit('script', data);

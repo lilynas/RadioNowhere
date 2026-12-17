@@ -6,7 +6,7 @@
 import { TalkBlock, MusicBlock, TimelineBlock, ShowTimeline } from '@shared/types/radio-core';
 import { getSettings } from '@shared/services/storage-service/settings';
 import { radioMonitor } from '@shared/services/monitor-service';
-import { DirectorState } from './director-types';
+import { DirectorState, musicBlockKey } from './director-types';
 
 /**
  * 检查块是否已准备好
@@ -24,7 +24,7 @@ export function isBlockPrepared(state: DirectorState, block: TimelineBlock): boo
         });
     } else if (block.type === 'music') {
         const musicBlock = block as MusicBlock;
-        return state.musicDataCache.has(musicBlock.search);
+        return (state.musicReadyUntil.get(musicBlockKey(musicBlock)) ?? 0) > Date.now();
     }
     return true; // music_control 等不需要准备
 }

@@ -40,7 +40,11 @@ const FALLBACK_VOICE_MAP: Record<string, string> = {
     Gacrux: 'onyx',
     Charon: 'ash',
     Puck: 'fable',
-    Sadachbia: 'onyx',
+    Sadachbia: 'verse',
+    Rasalgethi: 'echo',
+    Laomedeia: 'coral',
+    Achird: 'echo',
+    Iapetus: 'ash',
     Fenrir: 'echo',
     Zephyr: 'nova',
 };

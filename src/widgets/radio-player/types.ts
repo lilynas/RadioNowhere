@@ -4,7 +4,9 @@ import { AgentStatus, ScriptEvent, LogEvent } from '@shared/services/monitor-ser
 // Extended TimelineBlock with history marker
 export type ExtendedBlock = TimelineBlock & {
     isHistory?: boolean;
+    showId?: string;
     showTitle?: string;
+    estimatedDuration?: number;
     actualTrackName?: string;
 };
 

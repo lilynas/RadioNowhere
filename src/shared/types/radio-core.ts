@@ -3,6 +3,10 @@
  * 积木式数据结构，供 AI 生成和系统解析
  */
 
+import type { Cast } from '@features/content/lib/cast-system';
+import type { MusicTrack } from '@features/music-search/lib/music-provider';
+import type { StationId } from '@features/stations/lib/station-types';
+
 // ================== 基础类型 ==================
 
 /** 主持人 ID */
@@ -118,6 +122,9 @@ export interface ShowTimeline {
   estimatedDuration: number; // 预估总时长（秒）
   blocks: TimelineBlock[];   // 时间线块
   metadata?: {
+    stationId?: StationId;
+    cast?: Cast;             // 随节目缓存，切台恢复和预加载使用同一阵容
+    angle?: string;
     theme?: string;          // 节目主题
     mood?: MoodType;         // 整体氛围
     userRequest?: string;    // 用户投稿内容
@@ -166,8 +173,10 @@ export interface MusicBlock {
   action: 'play';
   search: string;             // 搜索关键词
   trackId?: string;           // 已验证的曲目 ID（来自 search_music）
-  source?: string;            // 音乐源（netease / kuwo / joox）
+  source?: string;            // 音源标识，与 trackId 一起定位录音
   artist?: string;            // 歌手名（用于去重与精准匹配）
+  track?: MusicTrack;      // 搜索确认的录音信息，保留合唱、封面与歌词 ID
+  bucket?: string;
   duration?: number;          // 播放时长（秒），不填则播完整首
   fadeIn?: number;            // 淡入时间（毫秒）
   intro?: ScriptLine;         // 音乐介绍词（播放前念）
@@ -196,6 +205,8 @@ export interface TTSRequest {
   id: string;
   text: string;
   voiceName: string;
+  speaker?: string;           // 角色 ID (如 host1, host2, guest, announcer)
+  roleName?: string;          // 角色名称 (如 阿哲, 小鱼, 老陆)
   stylePrompt: string;        // 完整的 TTS 风格提示
   priority: number;           // 1-10，数字越大优先级越高
   retryCount?: number;        // 已重试次数

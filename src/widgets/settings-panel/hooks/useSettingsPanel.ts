@@ -6,7 +6,9 @@ import { testConnection, fetchModels, apiFetch } from '@shared/services/ai-servi
 import { buildReadAloudUrl } from '@features/tts/lib/microsoft-tts';
 import { buildOpenAiSpeechUrl, resolveOpenAiVoice } from '@features/tts/lib/openai-tts';
 import { buildFishTtsUrl, resolveFishReferenceId } from '@features/tts/lib/fish-tts';
-import { SettingsPanelState, SettingsPanelActions, TestStatus } from '../types';
+import { buildAzureBatchSsml, buildAzureTtsUrl, resolveAzureVoice } from '@features/tts/lib/azure-tts';
+import { buildChirp3AuthHeaders, buildChirp3TtsUrl, decodeChirp3AudioResponse, resolveChirp3Voice } from '@features/tts/lib/chirp3-tts';
+import { SettingsPanelState, SettingsPanelActions, SettingFieldValue, TestStatus } from '../types';
 
 export function useSettingsPanel(isOpen: boolean): SettingsPanelState & SettingsPanelActions {
     const [settings, setSettings] = useState<IApiSettings>(DEFAULT_SETTINGS);
@@ -70,7 +72,7 @@ export function useSettingsPanel(isOpen: boolean): SettingsPanelState & Settings
         }
     }, [settings, models.length, handleFetchModels]);
 
-    const handleChange = useCallback((field: keyof IApiSettings, value: string | boolean | number) => {
+    const handleChange = useCallback((field: keyof IApiSettings, value: SettingFieldValue) => {
         setSaved(false);
 
         if (field === 'apiType') {
@@ -108,7 +110,103 @@ export function useSettingsPanel(isOpen: boolean): SettingsPanelState & Settings
         setTtsTestMessage("正在测试 TTS...");
 
         try {
-            if (settings.ttsProvider === 'microsoft') {
+            if (settings.ttsProvider === 'azure') {
+                const apiKey = (settings.azureTtsApiKey || '').trim();
+                if (!apiKey) {
+                    setTtsTestStatus("error");
+                    setTtsTestMessage("请先填写 Azure Speech API Key");
+                    return;
+                }
+
+                const url = buildAzureTtsUrl(settings.azureTtsRegion, settings.azureTtsEndpoint);
+                const host1Voice = resolveAzureVoice({
+                    requestedVoice: 'Rasalgethi',
+                    speaker: 'host1',
+                    roleName: '阿哲',
+                    defaultVoice: settings.azureTtsVoice,
+                    voiceMap: settings.azureTtsVoiceMap,
+                });
+                const host2Voice = resolveAzureVoice({
+                    requestedVoice: 'Laomedeia',
+                    speaker: 'host2',
+                    roleName: '小鱼',
+                    defaultVoice: settings.azureTtsVoice,
+                    voiceMap: settings.azureTtsVoiceMap,
+                });
+                const ssml = buildAzureBatchSsml({
+                    lines: [
+                        { voiceName: host1Voice, text: '测试开始，这里是阿哲。', pause: 120 },
+                        { voiceName: host2Voice, text: '收到，这里是小鱼，多角色语音正常。' },
+                    ],
+                    rate: settings.azureTtsRate,
+                    pitch: settings.azureTtsPitch,
+                });
+
+                const response = await apiFetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'Ocp-Apim-Subscription-Key': apiKey,
+                        'Content-Type': 'application/ssml+xml',
+                        'X-Microsoft-OutputFormat': 'audio-24khz-96kbitrate-mono-mp3',
+                        'User-Agent': 'RadioNowhere',
+                    },
+                    body: ssml,
+                });
+
+                if (response.ok) {
+                    const buf = await response.arrayBuffer();
+                    setTtsTestStatus("success");
+                    setTtsTestMessage(`✅ Azure Speech 多角色 SSML 成功 (${host1Voice} + ${host2Voice}, ${(buf.byteLength / 1024).toFixed(1)} KB)`);
+                } else {
+                    const err = await response.text();
+                    setTtsTestStatus("error");
+                    setTtsTestMessage(`❌ ${response.status}: ${err.slice(0, 160)}`);
+                }
+            } else if (settings.ttsProvider === 'chirp3') {
+                const apiKey = (settings.chirp3TtsApiKey || '').trim();
+                if (!apiKey) {
+                    setTtsTestStatus("error");
+                    setTtsTestMessage("请先填写 Google Cloud API Key");
+                    return;
+                }
+
+                const url = buildChirp3TtsUrl(settings.chirp3TtsEndpoint);
+                const resolved = resolveChirp3Voice({
+                    requestedVoice: settings.chirp3TtsVoice,
+                    locale: settings.chirp3TtsLocale,
+                    defaultVoice: settings.chirp3TtsVoice,
+                    voiceMap: settings.chirp3TtsVoiceMap,
+                });
+                const speakingRate = Number.isFinite(settings.chirp3TtsSpeakingRate)
+                    ? Math.max(0.25, Math.min(2.0, settings.chirp3TtsSpeakingRate))
+                    : 1.0;
+
+                const response = await apiFetch(url, {
+                    method: 'POST',
+                    headers: buildChirp3AuthHeaders(apiKey),
+                    body: {
+                        input: { text: '这是一段 Google Chirp 3 HD 语音测试。' },
+                        voice: {
+                            languageCode: resolved.languageCode,
+                            name: resolved.name,
+                        },
+                        audioConfig: {
+                            audioEncoding: 'MP3',
+                            speakingRate,
+                        },
+                    },
+                });
+
+                if (response.ok) {
+                    const buf = decodeChirp3AudioResponse(await response.json());
+                    setTtsTestStatus("success");
+                    setTtsTestMessage(`✅ Google Chirp 3 HD (${resolved.name}) 连接成功! (${(buf.byteLength / 1024).toFixed(1)} KB)`);
+                } else {
+                    const err = await response.text();
+                    setTtsTestStatus("error");
+                    setTtsTestMessage(`❌ ${response.status}: ${err.slice(0, 160)}`);
+                }
+            } else if (settings.ttsProvider === 'microsoft') {
                 const url = buildReadAloudUrl({
                     endpoint: settings.msTtsEndpoint || 'https://ra.yfi.moe',
                     text: '这是一段语音测试。',

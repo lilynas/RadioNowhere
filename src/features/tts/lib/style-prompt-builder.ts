@@ -89,12 +89,21 @@ export function buildStylePrompt(
     const profile = VOICE_PROFILES[speaker];
     const character = CHARACTER_PROFILES[speaker] || CHARACTER_PROFILES.host1;
 
+    if (customStyle) {
+        return [
+            '# AUDIO PROFILE',
+            customStyle,
+            '普通话现场广播。根据话意改变重音和句尾，短句紧跟，想事情时自然停一拍。只读台词。',
+            mood && MOOD_DESCRIPTIONS[mood] ? `Mood: ${MOOD_DESCRIPTIONS[mood]}` : '',
+        ].filter(Boolean).join('\n');
+    }
+
     let prompt = `# AUDIO PROFILE: ${character.name}
 ## "${character.role}"
 
 ${character.personality}
 
-## THE SCENE: 深夜电台直播间
+## THE SCENE: 电台直播间
 ${character.scene}。红色的 "ON AIR" 指示灯亮着，话筒前的主持人正准备开口。
 
 ### DIRECTOR'S NOTES
@@ -106,13 +115,8 @@ Mood: ${MOOD_DESCRIPTIONS[mood]}`;
     }
 
     prompt += `
-Pacing: 适中舒缓，像深夜电台主持人一样，不急不慢
+Pacing: 跟随内容和语意自然变化
 Accent: ${character.accent}`;
-
-    if (customStyle) {
-        prompt += `
-Special Instructions: ${customStyle}`;
-    }
 
     prompt += `
 

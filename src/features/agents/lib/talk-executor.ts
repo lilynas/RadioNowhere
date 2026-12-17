@@ -13,6 +13,10 @@ import { AUDIO } from '@shared/utils/constants';
 import { getActiveStation } from '@features/stations/lib/station-store';
 import { DirectorState } from './director-types';
 
+function speakerName(state: DirectorState, role: string): string {
+    return state.context?.timeline.metadata?.cast?.members.find(m => m.roleId === role)?.roleName ?? role;
+}
+
 function shouldUseTelephoneFilter(speaker: string): boolean {
     const station = getActiveStation();
     if (!station.useCallInFilter) return false;
@@ -29,8 +33,12 @@ export async function prepareTalkBlock(
 ): Promise<void> {
     const settings = getSettings();
     const uniqueSpeakers = new Set(block.scripts.map(s => s.speaker));
+    const hasTelephone = block.scripts.some(script => shouldUseTelephoneFilter(script.speaker));
 
-    if (settings.ttsProvider === 'gemini' && uniqueSpeakers.size <= 2 && block.scripts.length >= 1) {
+    const canBatchGemini = settings.ttsProvider === 'gemini' && uniqueSpeakers.size <= 2 && block.scripts.length >= 1 && !hasTelephone;
+    const canBatchAzure = settings.ttsProvider === 'azure' && block.scripts.length >= 1 && !hasTelephone;
+
+    if (canBatchGemini || canBatchAzure) {
         await prepareTalkBlockBatched(state, block);
     } else {
         await prepareTalkBlockSingle(state, block);
@@ -38,7 +46,7 @@ export async function prepareTalkBlock(
 }
 
 /**
- * 批量 TTS 预处理（Gemini 专用）
+ * 批量 TTS 预处理（Gemini 多人/单人批量 & Azure 多角色 SSML 批量）
  */
 export async function prepareTalkBlockBatched(
     state: DirectorState,
@@ -51,9 +59,12 @@ export async function prepareTalkBlockBatched(
         const result = await ttsAgent.generateBatchedSpeech(
             block.scripts.map(s => ({
                 speaker: s.speaker,
+                roleName: speakerName(state, s.speaker),
                 text: s.text,
                 voiceName: s.voiceName,
-                mood: s.mood
+                voiceStyle: s.voiceStyle,
+                mood: s.mood,
+                pause: s.pause,
             }))
         );
 
@@ -88,7 +99,8 @@ export async function prepareTalkBlockSingle(
                     mood: script.mood,
                     customStyle: script.voiceStyle,
                     priority: 8,
-                    voiceName: script.voiceName
+                    voiceName: script.voiceName,
+                    roleName: speakerName(state, script.speaker),
                 }
             );
 
@@ -137,7 +149,7 @@ export async function executeTalkBlock(
 
         radioMonitor.emitBatchScript(
             block.scripts.map(script => ({
-                speaker: script.speaker,
+                speaker: speakerName(state, script.speaker),
                 text: script.text
             })),
             block.id
@@ -176,6 +188,8 @@ export async function executeTalkBlockSingle(
     delay: (ms: number) => Promise<void>
 ): Promise<void> {
     const scripts = block.scripts;
+    const session = state.currentSessionId;
+    const active = () => state.isRunning && !state.skipRequested && state.currentSessionId === session;
     const lookaheadPromises: Map<number, Promise<void>> = new Map();
 
     for (let i = 0; i < scripts.length; i++) {
@@ -188,7 +202,12 @@ export async function executeTalkBlockSingle(
                     const result = await ttsAgent.generateSpeech(
                         script.text,
                         script.speaker,
-                        { mood: script.mood, customStyle: script.voiceStyle, voiceName: script.voiceName }
+                        {
+                            mood: script.mood,
+                            customStyle: script.voiceStyle,
+                            voiceName: script.voiceName,
+                            roleName: speakerName(state, script.speaker),
+                        }
                     );
                     if (result.success && result.audioData) {
                         state.preparedAudio.set(audioId, result.audioData);
@@ -204,9 +223,9 @@ export async function executeTalkBlockSingle(
     for (let i = 0; i < scripts.length; i++) {
         const script = scripts[i];
 
-        if (!state.isRunning || state.skipRequested) break;
+        if (!active()) break;
 
-        radioMonitor.emitScript(script.speaker, script.text, block.id);
+        radioMonitor.emitScript(speakerName(state, script.speaker), script.text, block.id);
 
         const audioId = `${block.id}-${script.speaker}-${script.text.slice(0, 20)}`;
         const pendingPromise = lookaheadPromises.get(i);
@@ -214,11 +233,17 @@ export async function executeTalkBlockSingle(
             await pendingPromise;
         }
 
+        while (state.context?.isPaused && active()) await delay(100);
+        if (!active()) break;
+        const voiceOptions = {
+            telephone: shouldUseTelephoneFilter(script.speaker),
+            gapMs: script.text.length <= 12 ? 60 : 150,
+        };
         const audioData = state.preparedAudio.get(audioId);
 
         if (audioData) {
             try {
-                await audioMixer.playVoice(audioData, { telephone: shouldUseTelephoneFilter(script.speaker) });
+                await audioMixer.playVoice(audioData, voiceOptions);
             } catch (e) {
                 console.warn('[Director] Voice playback failed, skipping:', e);
             }
@@ -227,16 +252,22 @@ export async function executeTalkBlockSingle(
                 const result = await ttsAgent.generateSpeech(
                     script.text,
                     script.speaker,
-                    { mood: script.mood, customStyle: script.voiceStyle, voiceName: script.voiceName }
+                    {
+                        mood: script.mood,
+                        customStyle: script.voiceStyle,
+                        voiceName: script.voiceName,
+                        roleName: speakerName(state, script.speaker),
+                    }
                 );
-                if (result.success && result.audioData) {
-                    await audioMixer.playVoice(result.audioData, { telephone: shouldUseTelephoneFilter(script.speaker) });
+                if (active() && result.success && result.audioData) {
+                    await audioMixer.playVoice(result.audioData, voiceOptions);
                 }
             } catch (e) {
                 console.warn('[Director] TTS error, continuing:', e);
             }
         }
 
+        if (!active()) break;
         if (script.pause) {
             await delay(script.pause);
         }

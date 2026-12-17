@@ -41,6 +41,7 @@ export default function TimelinePanel({
     onClearHistory,
     timelineScrollRef,
 }: TimelinePanelProps) {
+    const current = timeline.find(block => !block.isHistory);
     return (
         <AnimatePresence>
             {showTimeline && timeline.length > 0 && (
@@ -83,6 +84,17 @@ export default function TimelinePanel({
                                 </button>
                             </div>
                         </div>
+
+                        {current?.showTitle && (
+                            <div className="flex items-center gap-2 px-5 pt-3 text-sm text-neutral-100">
+                                <span className="truncate" title={current.showTitle}>{current.showTitle}</span>
+                                {Boolean(current.estimatedDuration) && (
+                                    <span className="ml-auto shrink-0 text-xs text-neutral-400">
+                                        约 {Math.max(1, Math.round((current.estimatedDuration ?? 0) / 60))} 分钟
+                                    </span>
+                                )}
+                            </div>
+                        )}
 
                         {/* List */}
                         <div
