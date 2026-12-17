@@ -146,6 +146,26 @@ export const TTS_VOICES = [
     { name: 'Sadachbia', desc: '男声 · 低沉有磁性' },
 ];
 
+const VALID_API_TYPES = new Set<ApiType>(["openai", "gemini", "vertexai"]);
+const VALID_TTS_PROVIDERS = new Set<TTSProvider>(["gemini", "azure", "chirp3", "microsoft", "openai", "fish"]);
+const KNOWN_SETTING_KEYS = new Set<string>(Object.keys(DEFAULT_SETTINGS));
+
+export const SETTINGS_EXPORT_APP = "radio-nowhere";
+export const SETTINGS_EXPORT_VERSION = 1;
+
+export interface ISettingsExportPayload {
+    app: typeof SETTINGS_EXPORT_APP;
+    version: number;
+    exportedAt: string;
+    settings: IApiSettings;
+}
+
+export interface IParsedSettingsImport {
+    settings: IApiSettings;
+    exportedAt?: string;
+    version?: number;
+}
+
 function sanitizeVoiceMap(raw: unknown): RoleVoiceMap {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
         return {};
@@ -157,6 +177,160 @@ function sanitizeVoiceMap(raw: unknown): RoleVoiceMap {
         }
     }
     return result;
+}
+
+function asString(value: unknown, fallback: string): string {
+    return typeof value === 'string' ? value : fallback;
+}
+
+function asBoolean(value: unknown, fallback: boolean): boolean {
+    return typeof value === 'boolean' ? value : fallback;
+}
+
+function asFiniteNumber(value: unknown, fallback: number): number {
+    return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+/**
+ * Normalize partial/untrusted settings object against DEFAULT_SETTINGS
+ */
+export function normalizeSettings(raw: unknown): IApiSettings {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return {
+            ...DEFAULT_SETTINGS,
+            azureTtsVoiceMap: {},
+            chirp3TtsVoiceMap: {},
+        };
+    }
+
+    const parsed = raw as Partial<Record<keyof IApiSettings, unknown>>;
+    const apiType = typeof parsed.apiType === 'string' && VALID_API_TYPES.has(parsed.apiType as ApiType)
+        ? (parsed.apiType as ApiType)
+        : DEFAULT_SETTINGS.apiType;
+    const ttsProvider = typeof parsed.ttsProvider === 'string' && VALID_TTS_PROVIDERS.has(parsed.ttsProvider as TTSProvider)
+        ? (parsed.ttsProvider as TTSProvider)
+        : DEFAULT_SETTINGS.ttsProvider;
+    const fishTtsLatency = parsed.fishTtsLatency === 'balanced' || parsed.fishTtsLatency === 'normal'
+        ? parsed.fishTtsLatency
+        : DEFAULT_SETTINGS.fishTtsLatency;
+
+    return {
+        endpoint: asString(parsed.endpoint, DEFAULT_SETTINGS.endpoint),
+        apiKey: asString(parsed.apiKey, DEFAULT_SETTINGS.apiKey),
+        modelName: asString(parsed.modelName, DEFAULT_SETTINGS.modelName),
+        apiType,
+        gcpProject: asString(parsed.gcpProject, DEFAULT_SETTINGS.gcpProject),
+        gcpLocation: asString(parsed.gcpLocation, DEFAULT_SETTINGS.gcpLocation),
+        // Gemini TTS
+        ttsProvider,
+        ttsEndpoint: asString(parsed.ttsEndpoint, DEFAULT_SETTINGS.ttsEndpoint),
+        ttsApiKey: asString(parsed.ttsApiKey, DEFAULT_SETTINGS.ttsApiKey),
+        ttsModel: asString(parsed.ttsModel, DEFAULT_SETTINGS.ttsModel),
+        ttsVoice: asString(parsed.ttsVoice, DEFAULT_SETTINGS.ttsVoice),
+        ttsUseVertex: asBoolean(parsed.ttsUseVertex, DEFAULT_SETTINGS.ttsUseVertex),
+        // Microsoft TTS
+        msTtsEndpoint: asString(parsed.msTtsEndpoint, DEFAULT_SETTINGS.msTtsEndpoint),
+        msTtsVoice: asString(parsed.msTtsVoice, DEFAULT_SETTINGS.msTtsVoice),
+        msTtsVolume: asFiniteNumber(parsed.msTtsVolume, DEFAULT_SETTINGS.msTtsVolume),
+        msTtsRate: asFiniteNumber(parsed.msTtsRate, DEFAULT_SETTINGS.msTtsRate),
+        msTtsPitch: asFiniteNumber(parsed.msTtsPitch, DEFAULT_SETTINGS.msTtsPitch),
+        msTtsAuthKey: asString(parsed.msTtsAuthKey, DEFAULT_SETTINGS.msTtsAuthKey),
+        // OpenAI TTS
+        openaiTtsEndpoint: asString(parsed.openaiTtsEndpoint, DEFAULT_SETTINGS.openaiTtsEndpoint),
+        openaiTtsApiKey: asString(parsed.openaiTtsApiKey, DEFAULT_SETTINGS.openaiTtsApiKey),
+        openaiTtsModel: asString(parsed.openaiTtsModel, DEFAULT_SETTINGS.openaiTtsModel),
+        openaiTtsVoice: asString(parsed.openaiTtsVoice, DEFAULT_SETTINGS.openaiTtsVoice),
+        openaiTtsSpeed: asFiniteNumber(parsed.openaiTtsSpeed, DEFAULT_SETTINGS.openaiTtsSpeed),
+        // Fish Audio TTS
+        fishTtsEndpoint: asString(parsed.fishTtsEndpoint, DEFAULT_SETTINGS.fishTtsEndpoint),
+        fishTtsApiKey: asString(parsed.fishTtsApiKey, DEFAULT_SETTINGS.fishTtsApiKey),
+        fishTtsModel: asString(parsed.fishTtsModel, DEFAULT_SETTINGS.fishTtsModel),
+        fishTtsReferenceId: asString(parsed.fishTtsReferenceId, DEFAULT_SETTINGS.fishTtsReferenceId),
+        fishTtsLatency,
+        // Azure Speech (F0 / Standard)
+        azureTtsRegion: asString(parsed.azureTtsRegion, DEFAULT_SETTINGS.azureTtsRegion),
+        azureTtsApiKey: asString(parsed.azureTtsApiKey, DEFAULT_SETTINGS.azureTtsApiKey),
+        azureTtsEndpoint: asString(parsed.azureTtsEndpoint, DEFAULT_SETTINGS.azureTtsEndpoint),
+        azureTtsVoice: asString(parsed.azureTtsVoice, DEFAULT_SETTINGS.azureTtsVoice),
+        azureTtsRate: asFiniteNumber(parsed.azureTtsRate, DEFAULT_SETTINGS.azureTtsRate),
+        azureTtsPitch: asFiniteNumber(parsed.azureTtsPitch, DEFAULT_SETTINGS.azureTtsPitch),
+        azureTtsVoiceMap: sanitizeVoiceMap(parsed.azureTtsVoiceMap),
+        // Google Cloud Chirp 3 HD
+        chirp3TtsEndpoint: asString(parsed.chirp3TtsEndpoint, DEFAULT_SETTINGS.chirp3TtsEndpoint),
+        chirp3TtsApiKey: asString(parsed.chirp3TtsApiKey, DEFAULT_SETTINGS.chirp3TtsApiKey),
+        chirp3TtsLocale: asString(parsed.chirp3TtsLocale, DEFAULT_SETTINGS.chirp3TtsLocale),
+        chirp3TtsVoice: asString(parsed.chirp3TtsVoice, DEFAULT_SETTINGS.chirp3TtsVoice),
+        chirp3TtsSpeakingRate: asFiniteNumber(parsed.chirp3TtsSpeakingRate, DEFAULT_SETTINGS.chirp3TtsSpeakingRate),
+        chirp3TtsVoiceMap: sanitizeVoiceMap(parsed.chirp3TtsVoiceMap),
+        // 现实世界感知
+        weatherCity: asString(parsed.weatherCity, DEFAULT_SETTINGS.weatherCity),
+        customNewsEndpoint: asString(parsed.customNewsEndpoint, DEFAULT_SETTINGS.customNewsEndpoint),
+        jamendoClientId: typeof parsed.jamendoClientId === 'string' ? parsed.jamendoClientId.trim() : '',
+        lastfmApiKey: typeof parsed.lastfmApiKey === 'string' ? parsed.lastfmApiKey.trim() : '',
+        // 播放配置
+        preloadBlockCount: Math.max(1, Math.min(10, Math.round(asFiniteNumber(parsed.preloadBlockCount, DEFAULT_SETTINGS.preloadBlockCount)))),
+    };
+}
+
+/**
+ * Create a versioned export payload for API settings
+ */
+export function createSettingsExportPayload(settings: IApiSettings): ISettingsExportPayload {
+    return {
+        app: SETTINGS_EXPORT_APP,
+        version: SETTINGS_EXPORT_VERSION,
+        exportedAt: new Date().toISOString(),
+        settings: normalizeSettings(settings),
+    };
+}
+
+/**
+ * Serialize API settings into pretty-printed JSON for download or sync
+ */
+export function serializeSettingsExport(settings: IApiSettings): string {
+    return JSON.stringify(createSettingsExportPayload(settings), null, 2);
+}
+
+/**
+ * Parse and validate an imported settings JSON string.
+ * Supports both the versioned envelope ({ app, version, exportedAt, settings })
+ * and raw IApiSettings objects.
+ */
+export function parseSettingsImport(rawText: string): IParsedSettingsImport {
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(rawText);
+    } catch {
+        throw new Error("无效的 JSON 文件格式");
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error("配置文件必须是 JSON 对象");
+    }
+
+    const record = parsed as Record<string, unknown>;
+
+    // Wrapped export format
+    if ('settings' in record && record.settings && typeof record.settings === 'object' && !Array.isArray(record.settings)) {
+        if (typeof record.app === 'string' && record.app !== SETTINGS_EXPORT_APP) {
+            throw new Error(`不支持的配置文件来源: ${record.app}`);
+        }
+        return {
+            settings: normalizeSettings(record.settings),
+            exportedAt: typeof record.exportedAt === 'string' ? record.exportedAt : undefined,
+            version: typeof record.version === 'number' ? record.version : undefined,
+        };
+    }
+
+    // Raw IApiSettings format
+    const hasKnownKey = Object.keys(record).some(key => KNOWN_SETTING_KEYS.has(key));
+    if (!hasKnownKey) {
+        throw new Error("未识别到有效的 RadioNowhere API 设置字段");
+    }
+
+    return {
+        settings: normalizeSettings(record),
+    };
 }
 
 /**
@@ -173,69 +347,7 @@ export function getSettings(): IApiSettings {
             return DEFAULT_SETTINGS;
         }
 
-        const parsed = JSON.parse(stored) as Partial<IApiSettings>;
-        return {
-            endpoint: parsed.endpoint ?? DEFAULT_SETTINGS.endpoint,
-            apiKey: parsed.apiKey ?? DEFAULT_SETTINGS.apiKey,
-            modelName: parsed.modelName ?? DEFAULT_SETTINGS.modelName,
-            apiType: parsed.apiType ?? DEFAULT_SETTINGS.apiType,
-            gcpProject: parsed.gcpProject ?? DEFAULT_SETTINGS.gcpProject,
-            gcpLocation: parsed.gcpLocation ?? DEFAULT_SETTINGS.gcpLocation,
-            // Gemini TTS
-            ttsProvider: parsed.ttsProvider ?? DEFAULT_SETTINGS.ttsProvider,
-            ttsEndpoint: parsed.ttsEndpoint ?? DEFAULT_SETTINGS.ttsEndpoint,
-            ttsApiKey: parsed.ttsApiKey ?? DEFAULT_SETTINGS.ttsApiKey,
-            ttsModel: parsed.ttsModel ?? DEFAULT_SETTINGS.ttsModel,
-            ttsVoice: parsed.ttsVoice ?? DEFAULT_SETTINGS.ttsVoice,
-            ttsUseVertex: parsed.ttsUseVertex ?? DEFAULT_SETTINGS.ttsUseVertex,
-            // Microsoft TTS
-            msTtsEndpoint: parsed.msTtsEndpoint ?? DEFAULT_SETTINGS.msTtsEndpoint,
-            msTtsVoice: parsed.msTtsVoice ?? DEFAULT_SETTINGS.msTtsVoice,
-            msTtsVolume: parsed.msTtsVolume ?? DEFAULT_SETTINGS.msTtsVolume,
-            msTtsRate: parsed.msTtsRate ?? DEFAULT_SETTINGS.msTtsRate,
-            msTtsPitch: parsed.msTtsPitch ?? DEFAULT_SETTINGS.msTtsPitch,
-            msTtsAuthKey: parsed.msTtsAuthKey ?? DEFAULT_SETTINGS.msTtsAuthKey,
-            // OpenAI TTS
-            openaiTtsEndpoint: parsed.openaiTtsEndpoint ?? DEFAULT_SETTINGS.openaiTtsEndpoint,
-            openaiTtsApiKey: parsed.openaiTtsApiKey ?? DEFAULT_SETTINGS.openaiTtsApiKey,
-            openaiTtsModel: parsed.openaiTtsModel ?? DEFAULT_SETTINGS.openaiTtsModel,
-            openaiTtsVoice: parsed.openaiTtsVoice ?? DEFAULT_SETTINGS.openaiTtsVoice,
-            openaiTtsSpeed: parsed.openaiTtsSpeed ?? DEFAULT_SETTINGS.openaiTtsSpeed,
-            // Fish Audio TTS
-            fishTtsEndpoint: parsed.fishTtsEndpoint ?? DEFAULT_SETTINGS.fishTtsEndpoint,
-            fishTtsApiKey: parsed.fishTtsApiKey ?? DEFAULT_SETTINGS.fishTtsApiKey,
-            fishTtsModel: parsed.fishTtsModel ?? DEFAULT_SETTINGS.fishTtsModel,
-            fishTtsReferenceId: parsed.fishTtsReferenceId ?? DEFAULT_SETTINGS.fishTtsReferenceId,
-            fishTtsLatency: parsed.fishTtsLatency ?? DEFAULT_SETTINGS.fishTtsLatency,
-            // Azure Speech (F0 / Standard)
-            azureTtsRegion: parsed.azureTtsRegion ?? DEFAULT_SETTINGS.azureTtsRegion,
-            azureTtsApiKey: parsed.azureTtsApiKey ?? DEFAULT_SETTINGS.azureTtsApiKey,
-            azureTtsEndpoint: parsed.azureTtsEndpoint ?? DEFAULT_SETTINGS.azureTtsEndpoint,
-            azureTtsVoice: parsed.azureTtsVoice ?? DEFAULT_SETTINGS.azureTtsVoice,
-            azureTtsRate: typeof parsed.azureTtsRate === 'number' && Number.isFinite(parsed.azureTtsRate)
-                ? parsed.azureTtsRate
-                : DEFAULT_SETTINGS.azureTtsRate,
-            azureTtsPitch: typeof parsed.azureTtsPitch === 'number' && Number.isFinite(parsed.azureTtsPitch)
-                ? parsed.azureTtsPitch
-                : DEFAULT_SETTINGS.azureTtsPitch,
-            azureTtsVoiceMap: sanitizeVoiceMap(parsed.azureTtsVoiceMap),
-            // Google Cloud Chirp 3 HD
-            chirp3TtsEndpoint: parsed.chirp3TtsEndpoint ?? DEFAULT_SETTINGS.chirp3TtsEndpoint,
-            chirp3TtsApiKey: parsed.chirp3TtsApiKey ?? DEFAULT_SETTINGS.chirp3TtsApiKey,
-            chirp3TtsLocale: parsed.chirp3TtsLocale ?? DEFAULT_SETTINGS.chirp3TtsLocale,
-            chirp3TtsVoice: parsed.chirp3TtsVoice ?? DEFAULT_SETTINGS.chirp3TtsVoice,
-            chirp3TtsSpeakingRate: typeof parsed.chirp3TtsSpeakingRate === 'number' && Number.isFinite(parsed.chirp3TtsSpeakingRate)
-                ? parsed.chirp3TtsSpeakingRate
-                : DEFAULT_SETTINGS.chirp3TtsSpeakingRate,
-            chirp3TtsVoiceMap: sanitizeVoiceMap(parsed.chirp3TtsVoiceMap),
-            // 现实世界感知
-            weatherCity: parsed.weatherCity ?? DEFAULT_SETTINGS.weatherCity,
-            customNewsEndpoint: parsed.customNewsEndpoint ?? DEFAULT_SETTINGS.customNewsEndpoint,
-            jamendoClientId: typeof parsed.jamendoClientId === 'string' ? parsed.jamendoClientId.trim() : '',
-            lastfmApiKey: typeof parsed.lastfmApiKey === 'string' ? parsed.lastfmApiKey.trim() : '',
-            // 播放配置
-            preloadBlockCount: parsed.preloadBlockCount ?? DEFAULT_SETTINGS.preloadBlockCount,
-        };
+        return normalizeSettings(JSON.parse(stored));
     } catch (e) {
         console.error("Failed to parse settings:", e);
         return DEFAULT_SETTINGS;

@@ -6,7 +6,7 @@ import { X, Save, Zap, CheckCircle, Loader2 } from "lucide-react";
 
 import MusicSettings from "./ui/MusicSettings";
 import { useSettingsPanel } from "./hooks/useSettingsPanel";
-import { APISettings, TTSSettings, PreloadSettings, UserPreferenceSettings } from "./ui";
+import { APISettings, TTSSettings, PreloadSettings, SyncSettings, UserPreferenceSettings } from "./ui";
 
 interface SettingsPanelProps {
     isOpen: boolean;
@@ -24,7 +24,9 @@ export default function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
         showModelDropdown,
         ttsTestStatus,
         ttsTestMessage,
+        autoSyncNotice,
         handleChange,
+        handleImportSettings,
         handleSave,
         handleTest,
         handleFetchModels,
@@ -99,6 +101,13 @@ export default function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
                             />
 
                             <UserPreferenceSettings />
+
+                            {/* Export / Import & WebDAV Sync */}
+                            <SyncSettings
+                                settings={settings}
+                                onImportSettings={handleImportSettings}
+                                autoSyncNotice={autoSyncNotice}
+                            />
 
                             {/* Actions */}
                             <div className="flex gap-3 pt-2">

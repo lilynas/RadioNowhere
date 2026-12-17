@@ -2,13 +2,14 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { getSettings, saveSettings, IApiSettings, ApiType, DEFAULT_SETTINGS } from '@shared/services/storage-service/settings';
+import { getWebDavConfig, isWebDavConfigured, pushSettingsToWebDav } from '@shared/services/storage-service/webdav-sync';
 import { testConnection, fetchModels, apiFetch } from '@shared/services/ai-service';
 import { buildReadAloudUrl } from '@features/tts/lib/microsoft-tts';
 import { buildOpenAiSpeechUrl, resolveOpenAiVoice } from '@features/tts/lib/openai-tts';
 import { buildFishTtsUrl, resolveFishReferenceId } from '@features/tts/lib/fish-tts';
 import { buildAzureBatchSsml, buildAzureTtsUrl, resolveAzureVoice } from '@features/tts/lib/azure-tts';
 import { buildChirp3AuthHeaders, buildChirp3TtsUrl, decodeChirp3AudioResponse, resolveChirp3Voice } from '@features/tts/lib/chirp3-tts';
-import { SettingsPanelState, SettingsPanelActions, SettingFieldValue, TestStatus } from '../types';
+import { SettingsPanelState, SettingsPanelActions, SettingFieldValue, TestStatus, AutoSyncNotice } from '../types';
 
 export function useSettingsPanel(isOpen: boolean): SettingsPanelState & SettingsPanelActions {
     const [settings, setSettings] = useState<IApiSettings>(DEFAULT_SETTINGS);
@@ -22,6 +23,7 @@ export function useSettingsPanel(isOpen: boolean): SettingsPanelState & Settings
 
     const [ttsTestStatus, setTtsTestStatus] = useState<TestStatus>("idle");
     const [ttsTestMessage, setTtsTestMessage] = useState("");
+    const [autoSyncNotice, setAutoSyncNotice] = useState<AutoSyncNotice>({ type: 'idle', message: '' });
 
     // Load settings on mount
     useEffect(() => {
@@ -34,6 +36,7 @@ export function useSettingsPanel(isOpen: boolean): SettingsPanelState & Settings
                 setSaved(false);
                 setModels([]);
                 setShowModelDropdown(false);
+                setAutoSyncNotice({ type: 'idle', message: '' });
             }, 0);
         }
     }, [isOpen]);
@@ -51,10 +54,31 @@ export function useSettingsPanel(isOpen: boolean): SettingsPanelState & Settings
         }
     }, [settings.endpoint, settings.apiKey, settings.apiType]);
 
+    const handleImportSettings = useCallback((nextSettings: IApiSettings) => {
+        setSettings(nextSettings);
+        saveSettings(nextSettings);
+        setTestStatus("idle");
+        setTestMessage("");
+        setSaved(true);
+        setTimeout(() => setSaved(false), 2000);
+    }, []);
+
     const handleSave = useCallback(() => {
         saveSettings(settings);
         setSaved(true);
         setTimeout(() => setSaved(false), 2000);
+
+        const webdav = getWebDavConfig();
+        if (webdav.autoSync && isWebDavConfigured(webdav)) {
+            setAutoSyncNotice({ type: 'syncing', message: '正在自动同步到 WebDAV...' });
+            void pushSettingsToWebDav(webdav, settings).then((result) => {
+                setAutoSyncNotice({
+                    type: result.success ? 'success' : 'error',
+                    message: result.success ? '已保存并自动同步到 WebDAV' : `本地已保存，但自动同步失败：${result.message}`,
+                    syncedAt: result.syncedAt,
+                });
+            });
+        }
     }, [settings]);
 
     const handleTest = useCallback(async () => {
@@ -388,8 +412,10 @@ export function useSettingsPanel(isOpen: boolean): SettingsPanelState & Settings
         showModelDropdown,
         ttsTestStatus,
         ttsTestMessage,
+        autoSyncNotice,
         // Actions
         handleChange,
+        handleImportSettings,
         handleSave,
         handleTest,
         handleFetchModels,
